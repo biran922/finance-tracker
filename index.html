@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.4.0";
+const APP_VERSION = "5.5.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -992,7 +992,9 @@ const PALETTE = ["#8e5bd0", "#d0567a", "#3aa39a", "#b8860b", "#5a7bd6", "#c2410c
 /* קבועים חודשיים שאינם דירה. מופיעים בלשונית "קבועים" יחד עם חשבונות הדירה */
 const MONTHLY_CAT = { id: "monthly", name: "מנויים וקבועים חודשיים", short: "מנויים וקבועים", color: "#8e5bd0",
   subs: [["spotify", "Spotify"], ["claude", "Claude"], ["health_ins", "ביטוח חיים ובריאות"], ["haircut", "תספורת"], ["apple", "Apple"]] };
-const FIXED_CATS = ["home_fixed", "monthly"];
+/* מה מופיע בלשונית "קבועים". המשתנות החודשיות (סופר, חתולים) מופיעות שם עם טווח, אבל עסקאות בתשלומים שלהן נשארות בעמוד התשלומים */
+const FIXED_CATS = ["home_fixed", "monthly", "home_var"];
+const BILL_CATS = ["home_fixed", "monthly"];
 const DEFAULT_CATS = [
   { id: "home_fixed", name: "דירה – חשבונות קבועים", short: "חשבונות קבועים", color: "var(--c1)",
     subs: [["rent", "שכר דירה"], ["arnona", "ארנונה"], ["water", "מים"], ["electricity", "חשמל"], ["vaad", "ועד בית"], ["internet", "אינטרנט"], ["water_bar", "בר מים"]] },
@@ -1114,8 +1116,12 @@ const FREQ = [[1, "כל חודש"], [2, "כל חודשיים"], [3, "כל 3 חו
 const DEFAULT_FREQ = { rent: 1, arnona: 2, water: 2, electricity: 2, vaad: 3, internet: 1, water_bar: 1 };
 /* הגדרות חשבון נשמרות לפי מזהה תת-הקטגוריה בדירה (כמו בגרסאות קודמות), ולפי המפתח המלא בשאר */
 const billStoreKey = key => key.startsWith("home_fixed/") ? key.split("/")[1] : key;
-const billCfg = key => Object.assign({ freq: DEFAULT_FREQ[key.split("/")[1]] || 1, manual: null }, (data.bills || {})[billStoreKey(key)] || {});
-const isFixedCat = key => !!key && FIXED_CATS.includes(key.split("/")[0]);
+/* kind: "fixed" = אותו סכום כל חודש; "range" = משתנה, עם מינימום, מקסימום וממוצע לחודש */
+const RANGE_DEFAULT = ["home_fixed/arnona", "home_fixed/water", "home_fixed/electricity"];
+const defaultKind = key => RANGE_DEFAULT.includes(key) || key.startsWith("home_var/") ? "range" : "fixed";
+const billCfg = key => Object.assign({ freq: DEFAULT_FREQ[key.split("/")[1]] || 1, manual: null, kind: defaultKind(key), min: null, max: null, avg: null },
+  (data.bills || {})[billStoreKey(key)] || {});
+const isFixedCat = key => !!key && BILL_CATS.includes(key.split("/")[0]);
 /* מתי הכסף שולם בפועל: בעסקה בתשלומים — מועד החיוב, לא תאריך הקנייה */
 function payDate(t) {
   if (t.source !== "bank" && t.installment) { const st = data.statements.find(s => s.id === t.statementId); if (st) return st.chargeDate; }
@@ -1132,7 +1138,7 @@ function billInfo(key) {
     const whole = cfg.freq > 1 && t.source !== "bank" && t.installment && t.installment.of > 1;
     const st = t.source === "bank" ? null : data.statements.find(s => s.id === t.statementId);
     const k = whole ? `p|${t.merchant}|${t.date}|${t.amount}` : `c|${st ? st.chargeDate : (cycleOf(t.date) || t.date)}`;
-    const o = occ.get(k) || { date: whole ? t.date : payDate(t), value: 0, whole };
+    const o = occ.get(k) || { date: whole ? t.date : payDate(t), value: 0, whole, open: !whole && !!st && st.chargeDate > addDays(todayISO(), 5) };   // מחזור שעוד רחוק מהחיוב = חלקי
     if (whole) o.value = Math.abs(t.amount);
     else { o.value += spent(t); if (payDate(t) > o.date) o.date = payDate(t); }
     occ.set(k, o);
@@ -1140,8 +1146,22 @@ function billInfo(key) {
   const lastOcc = [...occ.values()].sort((a, b) => a.date.localeCompare(b.date)).pop() || null;
   const last = pays[pays.length - 1] || null;
   const perPayment = cfg.manual != null ? cfg.manual : (lastOcc ? round2(lastOcc.value) : null);
+  // היסטוריה: סכום לחודש בכל מופע סגור (מחזור פתוח עוד לא שלם ולכן לא נספר)
+  const hist = [...occ.values()].filter(o => !o.open).map(o => o.value / cfg.freq);
+  const hs = hist.length ? { n: hist.length, min: round2(Math.min(...hist)), max: round2(Math.max(...hist)),
+    avg: round2(hist.reduce((a, b) => a + b, 0) / hist.length) } : null;
+  let monthly, lo, hi;
+  if (cfg.kind === "range") {
+    lo = cfg.min != null ? cfg.min : hs ? hs.min : null;
+    hi = cfg.max != null ? cfg.max : hs ? hs.max : null;
+    monthly = cfg.avg != null ? cfg.avg : (cfg.min != null && cfg.max != null) ? round2((cfg.min + cfg.max) / 2)
+      : hs ? hs.avg : (lo != null && hi != null ? (lo + hi) / 2 : null);
+  } else {
+    monthly = perPayment != null ? perPayment / cfg.freq : null;
+    lo = hi = monthly;
+  }
   return { key, cfg, pays, last, lastDate: lastOcc ? lastOcc.date : null, wholeBill: !!(lastOcc && lastOcc.whole),
-    perPayment, monthly: perPayment != null ? perPayment / cfg.freq : null,
+    perPayment, monthly, lo, hi, hist: hs, range: cfg.kind === "range",
     nextDue: lastOcc ? addMonths(lastOcc.date, cfg.freq) : null };
 }
 
@@ -1238,7 +1258,7 @@ const BUILTIN = [
   [/claude|anthropic/i, "monthly/claude", true],
   [/הפניקס|phoenix/i, "monthly/health_ins", true],
   [/סופר ?פארם|super ?pharm/i, "other/other", true],
-  [/וטרינר|vet|חיות|פט שופ|pet/i, "home_var/pets", true],
+  [/וטרינר|\bvet\b|חיות(?!א)|פט שופ|\bpet/i, "home_var/pets", true],
   [/ריבית/, "other/bank_fees", true],
   [/עיריי?ת .*שוטף|ארנונה/, "home_fixed/arnona", true],
   [/תאגיד המים|תאגיד מים|מים וביוב/, "home_fixed/water", true],
@@ -2074,14 +2094,29 @@ function renderBillEdit(key) {
   const info = billInfo(key), s = subOf(key);
   screen(`
     ${topbar(s ? s[1] : "חשבון")}
+    <div class="segctl" role="tablist" aria-label="סוג">
+      <button type="button" role="tab" data-kind="fixed" aria-selected="${!info.range}">סכום קבוע</button>
+      <button type="button" role="tab" data-kind="range" aria-selected="${info.range}">משתנה (טווח)</button>
+    </div>
     <div class="group">
       <div class="row"><label for="freq">תדירות</label>
         <select class="sel" id="freq">${FREQ.map(([v, l]) => `<option value="${v}" ${v === info.cfg.freq ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-      <div class="row"><label for="manual">סכום לתשלום (ידני)</label>
+      <div class="row" data-for="fixed"><label for="manual">סכום לתשלום (ידני)</label>
         <input class="field small" id="manual" type="text" inputmode="decimal" placeholder="אוטומטי" value="${info.cfg.manual != null ? info.cfg.manual : ""}"></div>
+      <div class="row" data-for="range"><label for="bmin">מינימום לחודש</label>
+        <input class="field small" id="bmin" type="text" inputmode="decimal" placeholder="${info.hist ? info.hist.min : "אוטומטי"}" value="${info.cfg.min != null ? info.cfg.min : ""}"></div>
+      <div class="row" data-for="range"><label for="bmax">מקסימום לחודש</label>
+        <input class="field small" id="bmax" type="text" inputmode="decimal" placeholder="${info.hist ? info.hist.max : "אוטומטי"}" value="${info.cfg.max != null ? info.cfg.max : ""}"></div>
+      <div class="row" data-for="range"><label for="bavg">ממוצע לחודש</label>
+        <input class="field small" id="bavg" type="text" inputmode="decimal" placeholder="אוטומטי" value="${info.cfg.avg != null ? info.cfg.avg : ""}"></div>
     </div>
-    <p class="footnote">השאר ריק כדי לחשב לפי החשבון האחרון שזוהה. מלא סכום אם החשבון משולם במזומן או בביט, או כשהסכום קבוע.
+    <p class="footnote" data-for="fixed">השאר ריק כדי לחשב לפי החשבון האחרון שזוהה. מלא סכום אם החשבון משולם במזומן או בביט.
       חשבון שמגיע פעם בכמה חודשים ונפרס לתשלומים נספר לפי הסכום המלא שלו.</p>
+    <p class="footnote" data-for="range">${info.hist
+      ? `לפי הנתונים (${info.hist.n} ${info.hist.n === 1 ? "חודש" : "חודשים"}): מינימום ${fmtMoney(info.hist.min)}, מקסימום ${fmtMoney(info.hist.max)}, ממוצע ${fmtMoney(info.hist.avg)}.`
+      : "עוד אין מספיק נתונים לחישוב אוטומטי."}
+      שדה ריק = לפי הנתונים. ממוצע ריק = האמצע בין המינימום למקסימום שהזנת, או הממוצע מהנתונים.</p>
+    ${info.hist ? `<button class="btn secondary" data-for="range" id="fillHist" type="button">מילוי מהנתונים</button>` : ""}
     <button class="btn" id="saveBill" type="button">שמירה</button>
     <div class="section-label">תשלומים שזוהו</div>
     <div class="group">${info.pays.length ? [...info.pays].reverse().map(txRow).join("") : `<div class="row"><span class="val">אין עדיין</span></div>`}</div>
@@ -2096,12 +2131,26 @@ function renderBillEdit(key) {
   }));
   document.getElementById("back").addEventListener("click", renderFixed);
   document.querySelectorAll("[data-tx]").forEach(b => b.addEventListener("click", () => renderCategorize(b.dataset.tx)));
+  let kind = info.range ? "range" : "fixed";
+  const showKind = () => {
+    document.querySelectorAll("[data-kind]").forEach(b => b.setAttribute("aria-selected", String(b.dataset.kind === kind)));
+    document.querySelectorAll("[data-for]").forEach(el => { el.style.display = el.dataset.for === kind ? "" : "none"; });
+  };
+  document.querySelectorAll("[data-kind]").forEach(b => b.addEventListener("click", () => { kind = b.dataset.kind; showKind(); }));
+  showKind();
+  const fh = document.getElementById("fillHist");
+  if (fh) fh.addEventListener("click", () => {
+    document.getElementById("bmin").value = info.hist.min;
+    document.getElementById("bmax").value = info.hist.max;
+    document.getElementById("bavg").value = info.hist.avg;
+  });
+  const num = id => { const v = document.getElementById(id).value.trim(); return v === "" ? null : parseNum(v); };
   document.getElementById("saveBill").addEventListener("click", async () => {
-    const raw = document.getElementById("manual").value.trim();
-    const manual = raw === "" ? null : parseNum(raw);
-    if (manual != null && !(manual >= 0)) { toast("סכום לא תקין"); return; }
+    const manual = num("manual"), min = num("bmin"), max = num("bmax"), avg = num("bavg");
+    if ([manual, min, max, avg].some(v => v != null && !(v >= 0))) { toast("סכום לא תקין"); return; }
+    if (min != null && max != null && min > max) { toast("המינימום גדול מהמקסימום"); return; }
     data.bills = data.bills || {};
-    data.bills[billStoreKey(key)] = { freq: Number(document.getElementById("freq").value), manual };
+    data.bills[billStoreKey(key)] = { freq: Number(document.getElementById("freq").value), manual, kind, min, max, avg };
     reclassifyAll();
     await saveData(); toast("נשמר"); renderBills();
   });
@@ -2181,25 +2230,28 @@ function billsBody() {
     return { key, label, ...billInfo(key), actual: curTx.filter(t => t.category === key).reduce((a, t) => a + spent(t), 0) }; };
   const sections = groups.map(c => ({ c, infos: c.subs.map(s => mk(c, s)) }));
   const infos = sections.flatMap(x => x.infos);
-  const avgTotal = infos.reduce((a, b) => a + (b.monthly || 0), 0);
-  const actualTotal = infos.reduce((a, b) => a + b.actual, 0);
   const sum = (arr, f) => arr.reduce((a, b) => a + (f(b) || 0), 0);
+  const avgTotal = sum(infos, b => b.monthly), actualTotal = sum(infos, b => b.actual);
+  const loTotal = sum(infos, b => b.lo), hiTotal = sum(infos, b => b.hi);
+  const rangeTxt = (lo, hi) => `${fmtMoney(lo)} – ${fmtMoney(hi)}`;
   return `
     <article class="panel">
       <div class="duo">
         <div><small>ממוצע לחודש</small><b class="mid-num">${fmtMoney(avgTotal)}</b></div>
         <div><small>בפועל ב${cur ? esc(cycleLabel(cur.chargeDate)) : "חודש"}</small><b class="mid-num">${fmtMoney(actualTotal)}</b></div>
       </div>
+      ${hiTotal - loTotal > 0.009 ? `<p class="footnote" style="margin:10px 0 0">טווח צפוי לחודש: ${rangeTxt(loTotal, hiTotal)}</p>` : ""}
     </article>
     ${sections.map(({ c, infos }) => `
-    <div class="section-label">${esc(c.short)} · ${fmtMoney(sum(infos, b => b.monthly))} לחודש</div>
+    <div class="section-label">${esc(c.short)} · ${fmtMoney(sum(infos, b => b.monthly))} לחודש${sum(infos, b => b.hi) - sum(infos, b => b.lo) > 0.009 ? ` (${rangeTxt(sum(infos, b => b.lo), sum(infos, b => b.hi))})` : ""}</div>
     <div class="group">
       ${infos.map(b => `
         <button class="row bill" type="button" data-bill="${b.key}">
           <span class="bill-main">
             <b>${esc(b.label)}</b>
-            <small>${FREQ.find(f => f[0] === b.cfg.freq)[1]}${b.cfg.manual != null ? " · סכום ידני" : ""}${b.lastDate ? ` · אחרון ${ddmm(b.lastDate)}` : b.cfg.manual == null ? " · עוד לא זוהה" : ""}</small>
-            ${b.wholeBill && b.cfg.manual == null ? `<small>חשבון של ${fmtMoney(b.perPayment)} בתשלומים</small>` : ""}
+            <small>${FREQ.find(f => f[0] === b.cfg.freq)[1]}${b.range ? " · משתנה" : b.cfg.manual != null ? " · סכום ידני" : ""}${b.lastDate ? ` · אחרון ${ddmm(b.lastDate)}` : b.monthly == null ? " · עוד לא זוהה" : ""}</small>
+            ${b.range && b.lo != null && b.hi != null && b.hi - b.lo > 0.009 ? `<small>טווח ${rangeTxt(b.lo, b.hi)} לחודש${b.cfg.freq === 1 && b.actual > b.hi + 0.009 ? ` · <span class="pill warn">מעל הטווח</span>` : ""}</small>` : ""}
+            ${!b.range && b.wholeBill && b.cfg.manual == null ? `<small>חשבון של ${fmtMoney(b.perPayment)} בתשלומים</small>` : ""}
           </span>
           <span class="bill-amt">
             <b>${b.monthly != null ? fmtMoney(b.monthly) : "—"}</b>
@@ -2208,7 +2260,7 @@ function billsBody() {
         </button>`).join("")}
     </div>`).join("")}
     <button class="btn secondary" id="addBill" type="button">+ הוספת תשלום קבוע</button>
-    <p class="footnote">ממוצע = החשבון האחרון חלקי התדירות. חשבון שנפרס לתשלומים נספר לפי הסכום המלא שלו. לחץ על חשבון כדי לקבוע תדירות או סכום ידני (למשל ועד בית במזומן, תספורת בביט).</p>`;
+    <p class="footnote">סכום קבוע = החשבון האחרון חלקי התדירות, או סכום ידני. משתנה = מינימום, מקסימום וממוצע לחודש, ידני או לפי הנתונים. לחץ על שורה כדי לשנות.</p>`;
 }
 
 function instBody() {
