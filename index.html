@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.7.0";
+const APP_VERSION = "5.8.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -1141,8 +1141,9 @@ function billInfo(key) {
   for (const t of pays) {
     const whole = cfg.freq > 1 && t.source !== "bank" && t.installment && t.installment.of > 1;
     const st = t.source === "bank" ? null : data.statements.find(s => s.id === t.statementId);
-    const k = whole ? `p|${t.merchant}|${t.date}|${t.amount}` : `c|${st ? st.chargeDate : (cycleOf(t.date) || t.date)}`;
-    const o = occ.get(k) || { date: whole ? t.date : payDate(t), value: 0, whole, open: !whole && !!st && st.chargeDate > addDays(todayISO(), 5) };   // מחזור שעוד רחוק מהחיוב = חלקי
+    const cyc = st ? st.chargeDate : (cycleOf(t.date) || t.date);
+    const k = whole ? `p|${t.merchant}|${t.date}|${t.amount}` : `c|${cyc}`;
+    const o = occ.get(k) || { date: whole ? t.date : payDate(t), cyc, value: 0, whole, open: !whole && !!st && st.chargeDate > addDays(todayISO(), 5) };   // מחזור שעוד רחוק מהחיוב = חלקי
     if (whole) o.value = Math.abs(t.amount);
     else { o.value += spent(t); if (payDate(t) > o.date) o.date = payDate(t); }
     occ.set(k, o);
@@ -1151,7 +1152,9 @@ function billInfo(key) {
   const last = pays[pays.length - 1] || null;
   const perPayment = cfg.manual != null ? cfg.manual : (lastOcc ? round2(lastOcc.value) : null);
   // היסטוריה: סכום לחודש בכל מופע סגור (מחזור פתוח עוד לא שלם ולכן לא נספר)
-  const hist = [...occ.values()].filter(o => !o.open).map(o => o.value / cfg.freq);
+  // רק מהחודש שנבחר לחישוב טווחים והלאה (statsFrom = מועד חיוב)
+  const from = data.statsFrom || "";
+  const hist = [...occ.values()].filter(o => !o.open && o.cyc >= from).map(o => o.value / cfg.freq);
   const hs = hist.length ? { n: hist.length, min: round2(Math.min(...hist)), max: round2(Math.max(...hist)),
     avg: round2(hist.reduce((a, b) => a + b, 0) / hist.length) } : null;
   let monthly, lo, hi;
@@ -1486,7 +1489,7 @@ function parseCal(rows) {
 }
 
 /* ========= נתונים (מוצפנים) ========= */
-const emptyData = () => ({ v: 7, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
+const emptyData = () => ({ v: 8, statsFrom: null, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
   cats: JSON.parse(JSON.stringify(DEFAULT_CATS)), accounts: [], bills: {}, finance: { portfolio: null, earmarks: [] } });
 async function loadData() {
   const box = await kvGet("data");
@@ -1519,8 +1522,12 @@ async function loadData() {
     reclassifyAll();
     await saveData();
   }
+  if (data.v === 7) {                             // 5.8: טווחים מחושבים מאוקטובר (חיוב 10.11) והלאה
+    if (data.statsFrom == null) data.statsFrom = "2026-11-10";
+    data.v = 8; await saveData();
+  }
   if (data.v === 6) {                             // 5.7: סופר = רק סופרמרקטים לפי שם
-    data.v = 7; reclassifyAll(); await saveData();
+    data.statsFrom = data.statsFrom || "2026-11-10"; data.v = 8; reclassifyAll(); await saveData();
   }
   if (data.v < 6) {                               // 5.6: חתולים יוצאים מ"משתנות חודשיות" לקטגוריה משלהם
     if (!data.cats.some(c => c.id === "cats")) {
@@ -1534,12 +1541,12 @@ async function loadData() {
       for (const k in data.rules.sector) data.rules.sector[k] = remap(data.rules.sector[k]);
       if (data.bills) delete data.bills["home_var/pets"];
     }
-    if (data.v >= 5) { data.v = 7; reclassifyAll(); await saveData(); }
+    if (data.v >= 5) { data.statsFrom = data.statsFrom || "2026-11-10"; data.v = 8; reclassifyAll(); await saveData(); }
   }
   if (data.v < 5) {                               // 5.3: Apple בקבועים
     const m = data.cats.find(c => c.id === "monthly");
     if (m && !m.subs.some(s => s[0] === "apple")) m.subs.push(["apple", "Apple"]);
-    data.v = 7;
+    data.statsFrom = data.statsFrom || "2026-11-10"; data.v = 8;
     reclassifyAll();
     await saveData();
   }
@@ -2239,6 +2246,8 @@ function renderFixed() {
   document.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", () => { fixedView = b.dataset.view; renderFixed(); }));
   document.querySelectorAll("[data-bill]").forEach(b => b.addEventListener("click", () => renderBillEdit(b.dataset.bill)));
   const ab = document.getElementById("addBill"); if (ab) ab.addEventListener("click", renderBillAdd);
+  const sf = document.getElementById("statsFrom");
+  if (sf) sf.addEventListener("change", async () => { data.statsFrom = sf.value || null; await saveData(); renderFixed(); });
   document.querySelectorAll("[data-tx]").forEach(b => b.addEventListener("click", () => renderCategorize(b.dataset.tx)));
 }
 
@@ -2281,6 +2290,10 @@ function billsBody() {
         </button>`).join("")}
     </div>`).join("")}
     <button class="btn secondary" id="addBill" type="button">+ הוספת תשלום קבוע</button>
+    <div class="group" style="margin-top:14px">
+      <div class="row"><label for="statsFrom">טווחים לפי החודשים מ-</label>
+        <select class="sel" id="statsFrom"><option value="">כל החודשים</option>${cycleDates().map(cd => `<option value="${cd}" ${cd === data.statsFrom ? "selected" : ""}>${esc(cycleLabel(cd))}</option>`).join("")}</select></div>
+    </div>
     <p class="footnote">סכום קבוע = החשבון האחרון חלקי התדירות, או סכום ידני. משתנה = מינימום, מקסימום וממוצע לחודש, ידני או לפי הנתונים. לחץ על שורה כדי לשנות.</p>`;
 }
 
