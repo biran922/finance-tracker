@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.5.0";
+const APP_VERSION = "5.6.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -993,13 +993,17 @@ const PALETTE = ["#8e5bd0", "#d0567a", "#3aa39a", "#b8860b", "#5a7bd6", "#c2410c
 const MONTHLY_CAT = { id: "monthly", name: "מנויים וקבועים חודשיים", short: "מנויים וקבועים", color: "#8e5bd0",
   subs: [["spotify", "Spotify"], ["claude", "Claude"], ["health_ins", "ביטוח חיים ובריאות"], ["haircut", "תספורת"], ["apple", "Apple"]] };
 /* מה מופיע בלשונית "קבועים". המשתנות החודשיות (סופר, חתולים) מופיעות שם עם טווח, אבל עסקאות בתשלומים שלהן נשארות בעמוד התשלומים */
+/* חתולים: למעקב בלבד, לא נספר כתשלום קבוע ולא מופיע בלשונית "קבועים" */
+const CATS_CAT = { id: "cats", name: "חתולים", short: "חתולים", color: "#d0567a",
+  subs: [["once", "חד פעמי (וטרינר, ביטוח, ציוד)"], ["monthly", "חודשי"]] };
 const FIXED_CATS = ["home_fixed", "monthly", "home_var"];
 const BILL_CATS = ["home_fixed", "monthly"];
 const DEFAULT_CATS = [
   { id: "home_fixed", name: "דירה – חשבונות קבועים", short: "חשבונות קבועים", color: "var(--c1)",
     subs: [["rent", "שכר דירה"], ["arnona", "ארנונה"], ["water", "מים"], ["electricity", "חשמל"], ["vaad", "ועד בית"], ["internet", "אינטרנט"], ["water_bar", "בר מים"]] },
   { id: "home_var", name: "דירה – משתנות חודשיות", short: "משתנות חודשיות", color: "var(--c2)",
-    subs: [["groceries", "סופר וקניות"], ["pets", "חתולים"], ["home_other", "אחר לבית"]] },
+    subs: [["groceries", "סופר וקניות"], ["home_other", "אחר לבית"]] },
+  CATS_CAT,
   { id: "home_once", name: "דירה – לא קבועות", short: "דירה לא קבועות", color: "var(--c3)",
     subs: [["furniture", "ריהוט"], ["housewares", "כלי בית ומוצרים"], ["home_misc", "אחר לדירה"]] },
   { id: "food_out", name: "אוכל בחוץ", short: "אוכל בחוץ", color: "var(--c5)",
@@ -1258,7 +1262,7 @@ const BUILTIN = [
   [/claude|anthropic/i, "monthly/claude", true],
   [/הפניקס|phoenix/i, "monthly/health_ins", true],
   [/סופר ?פארם|super ?pharm/i, "other/other", true],
-  [/וטרינר|\bvet\b|חיות(?!א)|פט שופ|\bpet/i, "home_var/pets", true],
+  [/וטרינר|\bvet\b|חיות(?!א)|פט שופ|\bpet/i, "cats/once", true],
   [/ריבית/, "other/bank_fees", true],
   [/עיריי?ת .*שוטף|ארנונה/, "home_fixed/arnona", true],
   [/תאגיד המים|תאגיד מים|מים וביוב/, "home_fixed/water", true],
@@ -1482,7 +1486,7 @@ function parseCal(rows) {
 }
 
 /* ========= נתונים (מוצפנים) ========= */
-const emptyData = () => ({ v: 5, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
+const emptyData = () => ({ v: 6, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
   cats: JSON.parse(JSON.stringify(DEFAULT_CATS)), accounts: [], bills: {}, finance: { portfolio: null, earmarks: [] } });
 async function loadData() {
   const box = await kvGet("data");
@@ -1515,10 +1519,24 @@ async function loadData() {
     reclassifyAll();
     await saveData();
   }
+  if (data.v < 6) {                               // 5.6: חתולים יוצאים מ"משתנות חודשיות" לקטגוריה משלהם
+    if (!data.cats.some(c => c.id === "cats")) {
+      const old = data.cats.find(c => c.id === "home_var");
+      const at = data.cats.findIndex(c => c.id === "food_out");
+      data.cats.splice(at < 0 ? data.cats.length - 1 : at, 0, JSON.parse(JSON.stringify(CATS_CAT)));
+      if (old && old.subs.length > 1) old.subs = old.subs.filter(x => x[0] !== "pets");
+      const remap = k => k === "home_var/pets" ? "cats/once" : k;
+      data.tx.forEach(t => { if (t.category) t.category = remap(t.category); });
+      for (const k in data.rules.merchant) data.rules.merchant[k] = remap(data.rules.merchant[k]);
+      for (const k in data.rules.sector) data.rules.sector[k] = remap(data.rules.sector[k]);
+      if (data.bills) delete data.bills["home_var/pets"];
+    }
+    if (data.v >= 5) { data.v = 6; reclassifyAll(); await saveData(); }
+  }
   if (data.v < 5) {                               // 5.3: Apple בקבועים
     const m = data.cats.find(c => c.id === "monthly");
     if (m && !m.subs.some(s => s[0] === "apple")) m.subs.push(["apple", "Apple"]);
-    data.v = 5;
+    data.v = 6;
     reclassifyAll();
     await saveData();
   }
