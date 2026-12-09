@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.1.1";
+const APP_VERSION = "5.2.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -989,6 +989,10 @@ function renderNewCode(raw, { afterSave, cancel, message = "", error = false }) 
 /* ========= סיווג ========= */
 /* ========= קטגוריות (ניתנות לעריכה) ========= */
 const PALETTE = ["#8e5bd0", "#d0567a", "#3aa39a", "#b8860b", "#5a7bd6", "#c2410c"];
+/* קבועים חודשיים שאינם דירה. מופיעים בלשונית "קבועים" יחד עם חשבונות הדירה */
+const MONTHLY_CAT = { id: "monthly", name: "מנויים וקבועים חודשיים", short: "מנויים וקבועים", color: "#8e5bd0",
+  subs: [["spotify", "Spotify"], ["claude", "Claude"], ["health_ins", "ביטוח חיים ובריאות"], ["haircut", "תספורת"]] };
+const FIXED_CATS = ["home_fixed", "monthly"];
 const DEFAULT_CATS = [
   { id: "home_fixed", name: "דירה – חשבונות קבועים", short: "חשבונות קבועים", color: "var(--c1)",
     subs: [["rent", "שכר דירה"], ["arnona", "ארנונה"], ["water", "מים"], ["electricity", "חשמל"], ["vaad", "ועד בית"], ["internet", "אינטרנט"], ["water_bar", "בר מים"]] },
@@ -998,6 +1002,7 @@ const DEFAULT_CATS = [
     subs: [["furniture", "ריהוט"], ["housewares", "כלי בית ומוצרים"], ["home_misc", "אחר לדירה"]] },
   { id: "food_out", name: "אוכל בחוץ", short: "אוכל בחוץ", color: "var(--c5)",
     subs: [["delivery", "משלוחים ואפליקציות"], ["restaurants", "מסעדות, ברים ובתי קפה"]] },
+  MONTHLY_CAT,
   { id: "other", name: "אחר", short: "אחר", color: "var(--c4)",
     subs: [["other", "אחר"], ["bank_fees", "עמלות בנק"]] }
 ];
@@ -1107,19 +1112,37 @@ const bankFp = t => [t.date, t.desc, t.signed, t.balance].join("|");
 /* ========= חשבונות קבועים ========= */
 const FREQ = [[1, "כל חודש"], [2, "כל חודשיים"], [3, "כל 3 חודשים"], [6, "כל חצי שנה"], [12, "פעם בשנה"]];
 const DEFAULT_FREQ = { rent: 1, arnona: 2, water: 2, electricity: 2, vaad: 3, internet: 1, water_bar: 1 };
-const billCfg = sub => Object.assign({ freq: DEFAULT_FREQ[sub] || 1, manual: null }, (data.bills || {})[sub] || {});
+/* הגדרות חשבון נשמרות לפי מזהה תת-הקטגוריה בדירה (כמו בגרסאות קודמות), ולפי המפתח המלא בשאר */
+const billStoreKey = key => key.startsWith("home_fixed/") ? key.split("/")[1] : key;
+const billCfg = key => Object.assign({ freq: DEFAULT_FREQ[key.split("/")[1]] || 1, manual: null }, (data.bills || {})[billStoreKey(key)] || {});
+const isFixedCat = key => !!key && FIXED_CATS.includes(key.split("/")[0]);
 /* מתי הכסף שולם בפועל: בעסקה בתשלומים — מועד החיוב, לא תאריך הקנייה */
 function payDate(t) {
   if (t.source !== "bank" && t.installment) { const st = data.statements.find(s => s.id === t.statementId); if (st) return st.chargeDate; }
   return t.date;
 }
-function billInfo(sub) {
-  const key = `home_fixed/${sub}`, cfg = billCfg(sub);
+/* חשבון אחד = "מופע". חשבון דו-חודשי שנפרס לתשלומים נספר לפי הסכום המלא של החשבון (לא לפי התשלום החודשי),
+   כך שארנונה של 836.70 בשלושה תשלומים = 418.35 לחודש. חשבון חודשי בתשלומים (בר מים) נספר לפי החיוב.
+   כמה חיובים באותו חודש (למשל שתי פוליסות) מתחברים למופע אחד. */
+function billInfo(key) {
+  const cfg = billCfg(key);
   const pays = data.tx.filter(t => t.category === key && spent(t) > 0).sort((a, b) => payDate(a).localeCompare(payDate(b)));
+  const occ = new Map();
+  for (const t of pays) {
+    const whole = cfg.freq > 1 && t.source !== "bank" && t.installment && t.installment.of > 1;
+    const st = t.source === "bank" ? null : data.statements.find(s => s.id === t.statementId);
+    const k = whole ? `p|${t.merchant}|${t.date}|${t.amount}` : `c|${st ? st.chargeDate : (cycleOf(t.date) || t.date)}`;
+    const o = occ.get(k) || { date: whole ? t.date : payDate(t), value: 0, whole };
+    if (whole) o.value = Math.abs(t.amount);
+    else { o.value += spent(t); if (payDate(t) > o.date) o.date = payDate(t); }
+    occ.set(k, o);
+  }
+  const lastOcc = [...occ.values()].sort((a, b) => a.date.localeCompare(b.date)).pop() || null;
   const last = pays[pays.length - 1] || null;
-  const perPayment = cfg.manual != null ? cfg.manual : (last ? spent(last) : null);
-  return { key, cfg, pays, last, perPayment, monthly: perPayment != null ? perPayment / cfg.freq : null,
-    nextDue: last ? addMonths(payDate(last), cfg.freq) : null };
+  const perPayment = cfg.manual != null ? cfg.manual : (lastOcc ? round2(lastOcc.value) : null);
+  return { key, cfg, pays, last, lastDate: lastOcc ? lastOcc.date : null, wholeBill: !!(lastOcc && lastOcc.whole),
+    perPayment, monthly: perPayment != null ? perPayment / cfg.freq : null,
+    nextDue: lastOcc ? addMonths(lastOcc.date, cfg.freq) : null };
 }
 
 /* ========= תשלומים ========= */
@@ -1127,7 +1150,7 @@ function installmentPlans() {
   const groups = new Map();
   for (const t of data.tx) {
     if (t.source === "bank" || !t.installment || t.installment.of < 2) continue;
-    if (catTop(t.category) && catTop(t.category).id === "home_fixed") continue;   // בר מים וכו' = חשבון קבוע
+    if (isFixedCat(t.category)) continue;   // בר מים, ארנונה בתשלומים וכו' = חשבון קבוע
     const k = [t.merchant, t.date, t.amount, t.installment.of].join("|");
     const st = data.statements.find(s => s.id === t.statementId);
     const g = groups.get(k) || { merchant: t.merchant, date: t.date, amount: t.amount, of: t.installment.of, seen: [], category: t.category };
@@ -1211,6 +1234,9 @@ const DEFAULT_SECTOR = {
 };
 /* בתי עסק מוכרים. sure=false ← נכנס ל"ממתין לסיווג" עם הצעה */
 const BUILTIN = [
+  [/spotify|ספוטיפיי/i, "monthly/spotify", true],
+  [/claude|anthropic/i, "monthly/claude", true],
+  [/הפניקס|phoenix/i, "monthly/health_ins", true],
   [/סופר ?פארם|super ?pharm/i, "other/other", true],
   [/וטרינר|vet|חיות|פט שופ|pet/i, "home_var/pets", true],
   [/ריבית/, "other/bank_fees", true],
@@ -1236,13 +1262,16 @@ function classify(t) {
     if (t.kind !== "expense") return { cat: null, sure: true };
     if (/עמל|מס במקור|דמי ניהול/.test(t.merchant)) return { cat: "other/bank_fees", sure: true };
     if (/משיכת (שיק|צ'ק)/.test(t.merchant)) {
-      const rent = billCfg("rent").manual;
+      const rent = billCfg("home_fixed/rent").manual;
       return { cat: "home_fixed/rent", sure: rent != null && Math.abs(t.charge - rent) < 0.01 };
     }
     return { cat: null, sure: false };
   }
   if (t.type === "cash") return { cat: null, sure: false };
-  for (const [re, cat, sure] of BUILTIN) if (re.test(t.merchant)) return { cat, sure: sure && !!cat };
+  for (const [re, cat, sure] of BUILTIN) if (re.test(t.merchant)) {
+    if (cat && !validKey(cat)) continue;            // הקטגוריה נמחקה בהגדרות
+    return { cat, sure: sure && !!cat };
+  }
   const sector = t.branch || "";
   const sm = sector in data.rules.sector ? data.rules.sector[sector] : DEFAULT_SECTOR[sector];
   if (sm && validKey(sm)) return { cat: sm, sure: true };
@@ -1431,7 +1460,7 @@ function parseCal(rows) {
 }
 
 /* ========= נתונים (מוצפנים) ========= */
-const emptyData = () => ({ v: 3, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
+const emptyData = () => ({ v: 4, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
   cats: JSON.parse(JSON.stringify(DEFAULT_CATS)), accounts: [], bills: {}, finance: { portfolio: null, earmarks: [] } });
 async function loadData() {
   const box = await kvGet("data");
@@ -1452,6 +1481,15 @@ async function loadData() {
     for (const k in data.rules.merchant) data.rules.merchant[k] = remap(data.rules.merchant[k]);
     for (const k in data.rules.sector) data.rules.sector[k] = remap(data.rules.sector[k]);
     data.v = 3;
+    reclassifyAll();
+    await saveData();
+  }
+  if (data.v < 4) {                               // 5.2: קטגוריית מנויים וקבועים חודשיים
+    if (!data.cats.some(c => c.id === "monthly")) {
+      const oi = data.cats.findIndex(c => c.id === "other");
+      data.cats.splice(oi < 0 ? data.cats.length : oi, 0, JSON.parse(JSON.stringify(MONTHLY_CAT)));
+    }
+    data.v = 4;
     reclassifyAll();
     await saveData();
   }
@@ -2023,8 +2061,8 @@ function matchCardPayments() {
 }
 
 /* ========= חשבונות קבועים ========= */
-function renderBillEdit(sid) {
-  const info = billInfo(sid), s = subOf(`home_fixed/${sid}`);
+function renderBillEdit(key) {
+  const info = billInfo(key), s = subOf(key);
   screen(`
     ${topbar(s ? s[1] : "חשבון")}
     <div class="group">
@@ -2033,7 +2071,8 @@ function renderBillEdit(sid) {
       <div class="row"><label for="manual">סכום לתשלום (ידני)</label>
         <input class="field small" id="manual" type="text" inputmode="decimal" placeholder="אוטומטי" value="${info.cfg.manual != null ? info.cfg.manual : ""}"></div>
     </div>
-    <p class="footnote">השאר ריק כדי לחשב לפי התשלום האחרון שזוהה. מלא סכום אם החשבון משולם במזומן או כשהסכום קבוע.</p>
+    <p class="footnote">השאר ריק כדי לחשב לפי החשבון האחרון שזוהה. מלא סכום אם החשבון משולם במזומן או בביט, או כשהסכום קבוע.
+      חשבון שמגיע פעם בכמה חודשים ונפרס לתשלומים נספר לפי הסכום המלא שלו.</p>
     <button class="btn" id="saveBill" type="button">שמירה</button>
     <div class="section-label">תשלומים שזוהו</div>
     <div class="group">${info.pays.length ? [...info.pays].reverse().map(txRow).join("") : `<div class="row"><span class="val">אין עדיין</span></div>`}</div>`);
@@ -2044,7 +2083,7 @@ function renderBillEdit(sid) {
     const manual = raw === "" ? null : parseNum(raw);
     if (manual != null && !(manual >= 0)) { toast("סכום לא תקין"); return; }
     data.bills = data.bills || {};
-    data.bills[sid] = { freq: Number(document.getElementById("freq").value), manual };
+    data.bills[billStoreKey(key)] = { freq: Number(document.getElementById("freq").value), manual };
     reclassifyAll();
     await saveData(); toast("נשמר"); renderBills();
   });
@@ -2069,14 +2108,17 @@ function renderFixed() {
 }
 
 function billsBody() {
-  const fixed = cats().find(c => c.id === "home_fixed");
-  if (!fixed) return `<p class="footnote">הקטגוריה "חשבונות קבועים" נמחקה. אפשר להוסיף אותה מחדש בהגדרות ← קטגוריות.</p>`;
+  const groups = FIXED_CATS.map(id => cats().find(c => c.id === id)).filter(Boolean);
+  if (!groups.length) return `<p class="footnote">קטגוריות החשבונות הקבועים נמחקו. אפשר להוסיף אותן מחדש בהגדרות ← קטגוריות.</p>`;
   const cur = currentStatement();
   const curTx = cur ? txInCycle(cur.chargeDate) : [];
-  const infos = fixed.subs.map(([sid, label]) => ({ sid, label, ...billInfo(sid),
-    actual: curTx.filter(t => t.category === `home_fixed/${sid}`).reduce((a, t) => a + spent(t), 0) }));
+  const mk = (c, [sid, label]) => { const key = `${c.id}/${sid}`;
+    return { key, label, ...billInfo(key), actual: curTx.filter(t => t.category === key).reduce((a, t) => a + spent(t), 0) }; };
+  const sections = groups.map(c => ({ c, infos: c.subs.map(s => mk(c, s)) }));
+  const infos = sections.flatMap(x => x.infos);
   const avgTotal = infos.reduce((a, b) => a + (b.monthly || 0), 0);
   const actualTotal = infos.reduce((a, b) => a + b.actual, 0);
+  const sum = (arr, f) => arr.reduce((a, b) => a + (f(b) || 0), 0);
   return `
     <article class="panel">
       <div class="duo">
@@ -2084,20 +2126,23 @@ function billsBody() {
         <div><small>בפועל ב${cur ? esc(cycleLabel(cur.chargeDate)) : "חודש"}</small><b class="mid-num">${fmtMoney(actualTotal)}</b></div>
       </div>
     </article>
+    ${sections.map(({ c, infos }) => `
+    <div class="section-label">${esc(c.short)} · ${fmtMoney(sum(infos, b => b.monthly))} לחודש</div>
     <div class="group">
       ${infos.map(b => `
-        <button class="row bill" type="button" data-bill="${b.sid}">
+        <button class="row bill" type="button" data-bill="${b.key}">
           <span class="bill-main">
             <b>${esc(b.label)}</b>
-            <small>${FREQ.find(f => f[0] === b.cfg.freq)[1]}${b.cfg.manual != null ? " · סכום ידני" : ""}${b.last ? ` · אחרון ${ddmm(payDate(b.last))}` : b.cfg.manual == null ? " · עוד לא זוהה" : ""}</small>
+            <small>${FREQ.find(f => f[0] === b.cfg.freq)[1]}${b.cfg.manual != null ? " · סכום ידני" : ""}${b.lastDate ? ` · אחרון ${ddmm(b.lastDate)}` : b.cfg.manual == null ? " · עוד לא זוהה" : ""}</small>
+            ${b.wholeBill && b.cfg.manual == null ? `<small>חשבון של ${fmtMoney(b.perPayment)} בתשלומים</small>` : ""}
           </span>
           <span class="bill-amt">
             <b>${b.monthly != null ? fmtMoney(b.monthly) : "—"}</b>
             <small>${b.actual ? `בפועל ${fmtMoney(b.actual)}` : "לחודש"}</small>
           </span>
         </button>`).join("")}
-    </div>
-    <p class="footnote">ממוצע = התשלום האחרון חלקי התדירות. לחץ על חשבון כדי לקבוע תדירות או סכום ידני (למשל ועד בית במזומן).</p>`;
+    </div>`).join("")}
+    <p class="footnote">ממוצע = החשבון האחרון חלקי התדירות. חשבון שנפרס לתשלומים נספר לפי הסכום המלא שלו. לחץ על חשבון כדי לקבוע תדירות או סכום ידני (למשל ועד בית במזומן, תספורת בביט).</p>`;
 }
 
 function instBody() {
