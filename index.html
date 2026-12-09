@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.2.0";
+const APP_VERSION = "5.3.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -991,7 +991,7 @@ function renderNewCode(raw, { afterSave, cancel, message = "", error = false }) 
 const PALETTE = ["#8e5bd0", "#d0567a", "#3aa39a", "#b8860b", "#5a7bd6", "#c2410c"];
 /* קבועים חודשיים שאינם דירה. מופיעים בלשונית "קבועים" יחד עם חשבונות הדירה */
 const MONTHLY_CAT = { id: "monthly", name: "מנויים וקבועים חודשיים", short: "מנויים וקבועים", color: "#8e5bd0",
-  subs: [["spotify", "Spotify"], ["claude", "Claude"], ["health_ins", "ביטוח חיים ובריאות"], ["haircut", "תספורת"]] };
+  subs: [["spotify", "Spotify"], ["claude", "Claude"], ["health_ins", "ביטוח חיים ובריאות"], ["haircut", "תספורת"], ["apple", "Apple"]] };
 const FIXED_CATS = ["home_fixed", "monthly"];
 const DEFAULT_CATS = [
   { id: "home_fixed", name: "דירה – חשבונות קבועים", short: "חשבונות קבועים", color: "var(--c1)",
@@ -1268,6 +1268,8 @@ function classify(t) {
     return { cat: null, sure: false };
   }
   if (t.type === "cash") return { cat: null, sure: false };
+  // Apple: רק הוראות הקבע הן מנויים. רכישות רגילות ב-Apple ממשיכות לפי הענף
+  if (/apple\.com\/bill|itunes/i.test(t.merchant) && t.type === "standing" && validKey("monthly/apple")) return { cat: "monthly/apple", sure: true };
   for (const [re, cat, sure] of BUILTIN) if (re.test(t.merchant)) {
     if (cat && !validKey(cat)) continue;            // הקטגוריה נמחקה בהגדרות
     return { cat, sure: sure && !!cat };
@@ -1460,7 +1462,7 @@ function parseCal(rows) {
 }
 
 /* ========= נתונים (מוצפנים) ========= */
-const emptyData = () => ({ v: 4, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
+const emptyData = () => ({ v: 5, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
   cats: JSON.parse(JSON.stringify(DEFAULT_CATS)), accounts: [], bills: {}, finance: { portfolio: null, earmarks: [] } });
 async function loadData() {
   const box = await kvGet("data");
@@ -1490,6 +1492,13 @@ async function loadData() {
       data.cats.splice(oi < 0 ? data.cats.length : oi, 0, JSON.parse(JSON.stringify(MONTHLY_CAT)));
     }
     data.v = 4;
+    reclassifyAll();
+    await saveData();
+  }
+  if (data.v < 5) {                               // 5.3: Apple בקבועים
+    const m = data.cats.find(c => c.id === "monthly");
+    if (m && !m.subs.some(s => s[0] === "apple")) m.subs.push(["apple", "Apple"]);
+    data.v = 5;
     reclassifyAll();
     await saveData();
   }
