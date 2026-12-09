@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.1.0";
+const APP_VERSION = "5.1.1";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -1324,33 +1324,35 @@ async function unzip(buf) {
 async function readSheet(buf) {
   const z = await unzip(buf);
   const xml = t => new DOMParser().parseFromString(t, "application/xml");
+  // הקובץ המקורי של כאל כותב תגיות עם קידומת (<x:row>), ולכן מחפשים לפי השם המקומי בלבד
+  const tags = (el, name) => el.getElementsByTagNameNS("*", name);
   const ss = [];
   const sst = await z.text("xl/sharedStrings.xml");
-  if (sst) for (const si of xml(sst).getElementsByTagName("si")) ss.push([...si.getElementsByTagName("t")].map(t => t.textContent).join(""));
+  if (sst) for (const si of tags(xml(sst), "si")) ss.push([...tags(si, "t")].map(t => t.textContent).join(""));
   const fmts = {}, xfs = [];
   const st = await z.text("xl/styles.xml");
   if (st) {
     const d = xml(st);
-    for (const f of d.getElementsByTagName("numFmt")) fmts[f.getAttribute("numFmtId")] = f.getAttribute("formatCode");
-    const cx = d.getElementsByTagName("cellXfs")[0];
-    if (cx) for (const x of cx.getElementsByTagName("xf")) xfs.push(fmts[x.getAttribute("numFmtId")] || "");
+    for (const f of tags(d, "numFmt")) fmts[f.getAttribute("numFmtId")] = f.getAttribute("formatCode");
+    const cx = tags(d, "cellXfs")[0];
+    if (cx) for (const x of tags(cx, "xf")) xfs.push(fmts[x.getAttribute("numFmtId")] || "");
   }
   const names = z.names();
   const sheet = names.includes("xl/worksheets/sheet1.xml") ? "xl/worksheets/sheet1.xml" : names.find(n => /^xl\/worksheets\/[^/]+\.xml$/.test(n));
   if (!sheet) throw new Error("no-sheet");
   const doc = xml(await z.text(sheet));
   const rows = [];
-  for (const r of doc.getElementsByTagName("row")) {
+  for (const r of tags(doc, "row")) {
     const row = [];
-    for (const c of r.getElementsByTagName("c")) {
+    for (const c of tags(r, "c")) {
       const letters = (c.getAttribute("r") || "").replace(/\d+/g, "");
       const col = [...letters].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
       if (col < 0) continue;
       const t = c.getAttribute("t");
-      const vEl = c.getElementsByTagName("v")[0];
+      const vEl = tags(c, "v")[0];
       let v = vEl ? vEl.textContent : null;
       if (t === "s" && v != null) v = ss[Number(v)];
-      else if (t === "inlineStr") v = [...c.getElementsByTagName("t")].map(x => x.textContent).join("");
+      else if (t === "inlineStr") v = [...tags(c, "t")].map(x => x.textContent).join("");
       else if (v != null && t !== "str" && t !== "e" && t !== "b") v = Number(v);
       row[col] = { v, fmt: xfs[Number(c.getAttribute("s") || 0)] || "" };
     }
