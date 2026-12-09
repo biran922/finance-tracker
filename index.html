@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.8.0";
+const APP_VERSION = "5.9.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -1260,6 +1260,8 @@ const DEFAULT_SECTOR = {
   "מוסדות": "", "שונות": ""
 };
 /* בתי עסק מוכרים. sure=false ← נכנס ל"ממתין לסיווג" עם הצעה */
+/* "סופר וקניות" = רק רשתות סופרמרקט לפי שם. מרקטים קטנים, קיוסקים ואוכל מוכן לא נכנסים */
+const SUPERMARKETS = /רמי לוי|קשת טעמים|דבאח|שופרסל|יוחננוף|ויקטורי|אושר עד|טיב טעם|מחסני השוק|יינות ביתן|חצי חינם|יש חסד|קרפור|carrefour/i;
 const BUILTIN = [
   [/spotify|ספוטיפיי/i, "monthly/spotify", true],
   [/claude|anthropic/i, "monthly/claude", true],
@@ -1275,7 +1277,7 @@ const BUILTIN = [
   [/ועד בית/, "home_fixed/vaad", true],
   [/wolt|וולט|משלוח|משלוחה|תן ביס|10bis/i, "food_out/delivery", true],
   [/מקס סטוק|max stock|זול סטוק|סטוק/i, "home_once/housewares", true],
-  [/רמי לוי|שופרסל|טיב טעם|יוחננוף|ויקטורי|אושר עד|קשת|דבאח|מחסני השוק|יינות ביתן|חצי חינם|זול ובגדול|סופר יודה|יש חסד|יש בשכונה|קרפור|carrefour|מגה בעיר|am ?pm|מכולת|מרקט|סופרמרקט|סופר /i, "home_var/groceries", true],
+  [SUPERMARKETS, "home_var/groceries", true],
   [/^bit$|^bit |העברה ב ?bit|paybox|pay box|פייבוקס/i, null, false],
 ];
 const normMerchant = s => String(s).toLowerCase().replace(/\*.*$/, "").replace(/[\d"'׳״\-–_.,()]+/g, " ").replace(/\s+/g, " ").trim();
@@ -1489,7 +1491,7 @@ function parseCal(rows) {
 }
 
 /* ========= נתונים (מוצפנים) ========= */
-const emptyData = () => ({ v: 8, statsFrom: null, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
+const emptyData = () => ({ v: 9, statsFrom: null, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
   cats: JSON.parse(JSON.stringify(DEFAULT_CATS)), accounts: [], bills: {}, finance: { portfolio: null, earmarks: [] } });
 async function loadData() {
   const box = await kvGet("data");
@@ -1549,6 +1551,13 @@ async function loadData() {
     data.statsFrom = data.statsFrom || "2026-11-10"; data.v = 8;
     reclassifyAll();
     await saveData();
+  }
+  if (data.v < 9) {                               // 5.9: מוציאים מהסופר כל מה שאינו סופרמרקט, גם אם סווג ידנית
+    const notSuper = t => t.category === "home_var/groceries" && !SUPERMARKETS.test(t.merchant);
+    data.tx.forEach(t => { if (notSuper(t)) { t.category = null; t.catSource = null; t.needsReview = true; } });
+    for (const [k, v] of Object.entries(data.rules.merchant)) if (v === "home_var/groceries" && !SUPERMARKETS.test(k)) delete data.rules.merchant[k];
+    if (data.rules.sector["מזון ומשקאות"] === "home_var/groceries") data.rules.sector["מזון ומשקאות"] = "";
+    data.v = 9; reclassifyAll(); await saveData();
   }
 }
 async function saveData() { await kvSet("data", await encryptJSON(data)); }
