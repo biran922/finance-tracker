@@ -459,7 +459,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.3.0";
+const APP_VERSION = "5.4.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -2084,7 +2084,16 @@ function renderBillEdit(key) {
       חשבון שמגיע פעם בכמה חודשים ונפרס לתשלומים נספר לפי הסכום המלא שלו.</p>
     <button class="btn" id="saveBill" type="button">שמירה</button>
     <div class="section-label">תשלומים שזוהו</div>
-    <div class="group">${info.pays.length ? [...info.pays].reverse().map(txRow).join("") : `<div class="row"><span class="val">אין עדיין</span></div>`}</div>`);
+    <div class="group">${info.pays.length ? [...info.pays].reverse().map(txRow).join("") : `<div class="row"><span class="val">אין עדיין</span></div>`}</div>
+    ${catTop(key) && catTop(key).subs.length > 1 ? `<div class="group"><div class="row"><button class="btn link danger-link" id="delBill" type="button">מחיקת התשלום הקבוע</button></div></div>
+    <p class="footnote">עסקאות שסווגו אליו יחזרו ל"ממתין לסיווג".</p>` : ""}`);
+  const del = document.getElementById("delBill");
+  if (del) del.addEventListener("click", () => armed(del, async () => {
+    const c = catTop(key); c.subs = c.subs.filter(x => x[0] !== key.split("/")[1]);
+    dropKeys(k => k === key);
+    if (data.bills) delete data.bills[billStoreKey(key)];
+    await saveData(); toast("נמחק"); renderBills();
+  }));
   document.getElementById("back").addEventListener("click", renderFixed);
   document.querySelectorAll("[data-tx]").forEach(b => b.addEventListener("click", () => renderCategorize(b.dataset.tx)));
   document.getElementById("saveBill").addEventListener("click", async () => {
@@ -2095,6 +2104,52 @@ function renderBillEdit(key) {
     data.bills[billStoreKey(key)] = { freq: Number(document.getElementById("freq").value), manual };
     reclassifyAll();
     await saveData(); toast("נשמר"); renderBills();
+  });
+}
+
+/* מחיקה בשתי לחיצות */
+function armed(btn, fn) {
+  if (!btn.dataset.armed) { const orig = btn.textContent; btn.dataset.armed = "1"; btn.textContent = "לחץ שוב למחיקה";
+    setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = orig; } }, 3500); return; }
+  fn();
+}
+/* הסרת קטגוריה מעסקאות ומכללים: העסקאות חוזרות ל"ממתין לסיווג" */
+function dropKeys(pred) {
+  data.tx.forEach(t => { if (t.category && pred(t.category)) { t.category = null; t.catSource = null; t.needsReview = true; } });
+  for (const [k, v] of Object.entries(data.rules.merchant)) if (v && pred(v)) delete data.rules.merchant[k];
+  for (const [k, v] of Object.entries(data.rules.sector)) if (v && pred(v)) data.rules.sector[k] = "";
+}
+
+/* הוספה ידנית של תשלום קבוע: תת-קטגוריה חדשה בקבוצה שנבחרה, עם תדירות וסכום */
+function renderBillAdd() {
+  const groups = FIXED_CATS.map(id => cats().find(c => c.id === id)).filter(Boolean);
+  if (!groups.length) { toast("קטגוריות הקבועים נמחקו"); return; }
+  screen(`
+    ${topbar("תשלום קבוע חדש")}
+    <div class="group">
+      <div class="row"><label for="bname">שם</label>
+        <input class="field" id="bname" type="text" maxlength="30" placeholder="למשל: חדר כושר" autocomplete="off"></div>
+      <div class="row"><label for="bgrp">קבוצה</label>
+        <select class="sel" id="bgrp">${groups.map(c => `<option value="${c.id}" ${c.id === "monthly" ? "selected" : ""}>${esc(c.short)}</option>`).join("")}</select></div>
+      <div class="row"><label for="freq">תדירות</label>
+        <select class="sel" id="freq">${FREQ.map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select></div>
+      <div class="row"><label for="manual">סכום לתשלום</label>
+        <input class="field small" id="manual" type="text" inputmode="decimal" placeholder="אוטומטי"></div>
+    </div>
+    <p class="footnote">משלם בביט או במזומן? מלא סכום. יורד מהכרטיס? אפשר להשאיר ריק ולסווג את העסקאות לתשלום הזה, והסכום יחושב מהן.</p>
+    <button class="btn" id="saveNew" type="button">הוספה</button>`);
+  document.getElementById("back").addEventListener("click", renderFixed);
+  document.getElementById("saveNew").addEventListener("click", async () => {
+    const name = document.getElementById("bname").value.trim();
+    if (!name) { toast("צריך שם"); return; }
+    const raw = document.getElementById("manual").value.trim();
+    const manual = raw === "" ? null : parseNum(raw);
+    if (manual != null && !(manual >= 0)) { toast("סכום לא תקין"); return; }
+    const c = cats().find(x => x.id === document.getElementById("bgrp").value);
+    const sid = newId("s"); c.subs.push([sid, name]);
+    data.bills = data.bills || {};
+    data.bills[billStoreKey(`${c.id}/${sid}`)] = { freq: Number(document.getElementById("freq").value), manual };
+    await saveData(); toast("נוסף"); renderBills();
   });
 }
 
@@ -2113,6 +2168,7 @@ function renderFixed() {
     ${data.statements.length || data.tx.length ? (fixedView === "bills" ? billsBody() : instBody()) : `<p class="footnote">עוד אין נתונים. ייבא קבצים מהמסך הראשי.</p>`}`);
   document.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", () => { fixedView = b.dataset.view; renderFixed(); }));
   document.querySelectorAll("[data-bill]").forEach(b => b.addEventListener("click", () => renderBillEdit(b.dataset.bill)));
+  const ab = document.getElementById("addBill"); if (ab) ab.addEventListener("click", renderBillAdd);
   document.querySelectorAll("[data-tx]").forEach(b => b.addEventListener("click", () => renderCategorize(b.dataset.tx)));
 }
 
@@ -2151,6 +2207,7 @@ function billsBody() {
           </span>
         </button>`).join("")}
     </div>`).join("")}
+    <button class="btn secondary" id="addBill" type="button">+ הוספת תשלום קבוע</button>
     <p class="footnote">ממוצע = החשבון האחרון חלקי התדירות. חשבון שנפרס לתשלומים נספר לפי הסכום המלא שלו. לחץ על חשבון כדי לקבוע תדירות או סכום ידני (למשל ועד בית במזומן, תספורת בביט).</p>`;
 }
 
@@ -2324,15 +2381,6 @@ function renderCategories() {
     const go = async () => { const v = field.value.trim(); if (!v) return; await onSave(v); await saveData(); renderCategories(); };
     row.querySelector("button").addEventListener("click", go);
     field.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-  };
-  const armed = (btn, fn) => {
-    if (!btn.dataset.armed) { btn.dataset.armed = "1"; btn.textContent = "לחץ שוב למחיקה"; setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = "מחיקה"; } }, 3500); return; }
-    fn();
-  };
-  const dropKeys = pred => {
-    data.tx.forEach(t => { if (t.category && pred(t.category)) { t.category = null; t.catSource = null; t.needsReview = true; } });
-    for (const [k, v] of Object.entries(data.rules.merchant)) if (v && pred(v)) delete data.rules.merchant[k];
-    for (const [k, v] of Object.entries(data.rules.sector)) if (v && pred(v)) data.rules.sector[k] = "";
   };
   document.querySelectorAll("[data-ren-top]").forEach(b => b.addEventListener("click", () => {
     const c = cats().find(x => x.id === b.dataset.renTop);
