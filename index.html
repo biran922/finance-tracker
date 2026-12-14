@@ -430,6 +430,14 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 
 /* חלונית תחתונה */
 .sheet-wrap { position: fixed; inset: 0; z-index: 45; }
+.rcpt { gap: 8px; }
+.rcpt-open { display: flex; align-items: center; gap: 10px; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: start; flex: 1; min-width: 0; cursor: pointer; }
+.rcpt-txt { display: flex; flex-direction: column; min-width: 0; }
+.rcpt-txt b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rcpt-txt small { color: var(--muted); font-size: 13px; }
+.rcpt-add { color: var(--accent); font-weight: 600; cursor: pointer; }
+.clip { font-size: 13px; font-weight: 400; }
+.hero-rent { font-size: 14px; opacity: .85; margin-top: -2px; }
 .alert-wrap { position: fixed; inset: 0; z-index: 90; background: rgba(60,6,6,.72); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .alert-card { width: 100%; max-width: 420px; background: #b3261e; color: #fff; border-radius: 24px; padding: 26px 22px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
 .alert-icon { width: 56px; height: 56px; border-radius: 50%; background: #fff; color: #b3261e; font: 700 34px/56px var(--font-display); text-align: center; align-self: center; }
@@ -475,7 +483,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "6.1.0";
+const APP_VERSION = "6.2.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -601,6 +609,11 @@ async function encryptJSON(obj) {
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, dek, te.encode(JSON.stringify(obj))));
   return { iv, ct };
 }
+async function encryptBytes(u8) {
+  const iv = rand(12);
+  return { iv, ct: new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, dek, u8)) };
+}
+async function decryptBytes(box) { return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, dek, box.ct)); }
 async function decryptJSON(box) {
   const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: box.iv }, dek, box.ct);
   return JSON.parse(td.decode(pt));
@@ -708,7 +721,7 @@ async function saveSettings() { await kvSet("settings", await encryptJSON(settin
 function lock() {
   closeSheets();
   const ba = document.getElementById("billAlert"); if (ba) ba.remove();
-  dek = null; settings = null; data = null; hiddenAt = null;
+  dek = null; settings = null; data = null; hiddenAt = null; receipts = [];
   state = "locked";
   renderLock();
 }
@@ -718,6 +731,7 @@ async function finishUnlock(raw) {
   await setGuard({ failed: 0, lockedUntil: 0 });
   try { settings = await decryptJSON(await kvGet("settings")); } catch { settings = { autoLock: 30 }; }
   try { await loadData(); } catch { data = emptyData(); toast("לא הצלחתי לקרוא את הנתונים השמורים"); }
+  await loadReceipts();
   state = "unlocked";
   renderHome();
   showBillAlert();
@@ -731,9 +745,8 @@ function overdueBills() {
   return ALERT_BILLS.filter(validKey).map(key => ({ key, label: (subOf(key) || [, key])[1], last: billInfo(key).lastDate }))
     .filter(b => !b.last || b.last < cutoff);
 }
-function showBillAlert() {
-  if (data.billAlertSnooze && data.billAlertSnooze > todayISO()) return;
-  const list = overdueBills(); if (!list.length) return;
+/* חלון התראה אדום שחוסם את המסך עד לחיצה על כפתור */
+function redAlert({ title, intro, items, note, snooze }) {
   const old = document.getElementById("billAlert"); if (old) old.remove();
   const el = document.createElement("div");
   el.id = "billAlert"; el.className = "alert-wrap";
@@ -741,21 +754,112 @@ function showBillAlert() {
   el.innerHTML = `
     <div class="alert-card">
       <div class="alert-icon" aria-hidden="true">!</div>
-      <h2 id="baTitle">כדאי לבדוק את החשבונות</h2>
-      <p>לא נמצא תשלום בחודשיים וחצי האחרונים עבור:</p>
-      <ul>${list.map(b => `<li><b>${esc(b.label)}</b><span>${b.last ? `אחרון ${fullDate(b.last)}` : "לא נמצא תשלום"}</span></li>`).join("")}</ul>
-      <p class="alert-note">אולי החשבון עוד לא הגיע, שולם בדרך אחרת, או שהחיוב לא סווג נכון.</p>
+      <h2 id="baTitle">${esc(title)}</h2>
+      <p>${esc(intro)}</p>
+      <ul>${items.map(([a, b]) => `<li><b>${esc(a)}</b><span>${esc(b)}</span></li>`).join("")}</ul>
+      ${note ? `<p class="alert-note">${esc(note)}</p>` : ""}
       <button class="btn alert-ok" id="baOk" type="button">הבנתי, אבדוק</button>
-      <button class="btn alert-snooze" id="baSnooze" type="button">לא להציג שוב לשבוע</button>
+      ${snooze ? `<button class="btn alert-snooze" id="baSnooze" type="button">לא להציג שוב לשבוע</button>` : ""}
     </div>`;
   document.body.appendChild(el);
   document.body.style.overflow = "hidden";
   const close = () => { el.remove(); document.body.style.overflow = ""; };
   el.querySelector("#baOk").addEventListener("click", close);
-  el.querySelector("#baSnooze").addEventListener("click", async () => {
-    data.billAlertSnooze = addDays(todayISO(), 7); await saveData(); close(); toast("לא יוצג שוב עד " + fullDate(data.billAlertSnooze));
-  });
+  if (snooze) el.querySelector("#baSnooze").addEventListener("click", async () => { await snooze(); close(); });
   el.querySelector("#baOk").focus();
+}
+function showBillAlert() {
+  if (data.billAlertSnooze && data.billAlertSnooze > todayISO()) return;
+  const list = overdueBills(); if (!list.length) return;
+  redAlert({ title: "כדאי לבדוק את החשבונות", intro: "לא נמצא תשלום בחודשיים וחצי האחרונים עבור:",
+    items: list.map(b => [b.label, b.last ? `אחרון ${fullDate(b.last)}` : "לא נמצא תשלום"]),
+    note: "אולי החשבון עוד לא הגיע, שולם בדרך אחרת, או שהחיוב לא סווג נכון.",
+    snooze: async () => { data.billAlertSnooze = addDays(todayISO(), 7); await saveData(); toast("לא יוצג שוב עד " + fullDate(data.billAlertSnooze)); } });
+}
+
+/* ========= שכר דירה: האם הצ'ק נמשך במחזור ========= */
+/* ========= קבלות (PDF) =========
+   נשמרות מוצפנות במכשיר בלבד, בנפרד מהנתונים, ולא נכללות בגיבוי.
+   rcpt-index = רשימת הקבלות; rcpt:<id> = תוכן הקובץ */
+let receipts = [];
+const RCPT_MAX = 15 * 1024 * 1024;
+async function loadReceipts() {
+  try { const box = await kvGet("rcpt-index"); receipts = box ? await decryptJSON(box) : []; } catch { receipts = []; }
+}
+const saveReceipts = async () => kvSet("rcpt-index", await encryptJSON(receipts));
+const receiptsOf = bill => receipts.filter(r => r.bill === bill).sort((a, b) => b.added.localeCompare(a.added));
+async function addReceipt(bill, file) {
+  if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { toast("אפשר לצרף רק קובץ PDF"); return false; }
+  if (file.size > RCPT_MAX) { toast("הקובץ גדול מדי (עד 15MB)"); return false; }
+  const id = uid();
+  try {
+    await kvSet("rcpt:" + id, await encryptBytes(new Uint8Array(await file.arrayBuffer())));
+    receipts.push({ id, bill, name: file.name.replace(/\.pdf$/i, ""), size: file.size, added: new Date().toISOString() });
+    await saveReceipts(); return true;
+  } catch { toast("השמירה נכשלה. ייתכן שאין מספיק מקום במכשיר"); return false; }
+}
+async function openReceipt(id) {
+  const r = receipts.find(x => x.id === id); const box = r && await kvGet("rcpt:" + id);
+  if (!box) { toast("הקובץ לא נמצא במכשיר"); return; }
+  const blob = new Blob([await decryptBytes(box)], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const w = window.open(url, "_blank");
+  if (!w) {   // חלון חסום: פותחים דרך תפריט השיתוף של המכשיר
+    const f = new File([blob], (r.name || "קבלה") + ".pdf", { type: "application/pdf" });
+    if (navigator.canShare && navigator.canShare({ files: [f] })) { try { await navigator.share({ files: [f] }); } catch {} }
+    else location.href = url;
+  }
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+async function deleteReceipt(id) {
+  receipts = receipts.filter(r => r.id !== id); await saveReceipts();
+  try { await kvSet("rcpt:" + id, null); } catch {}
+}
+function receiptsSection(key) {
+  const list = receiptsOf(key);
+  const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+  return `
+    <div class="section-label">קבלות</div>
+    <div class="group">
+      ${list.map(r => `
+        <div class="row rcpt">
+          <button class="rcpt-open" type="button" data-rcpt="${r.id}"><span aria-hidden="true">📄</span>
+            <span class="rcpt-txt"><b>${esc(r.name)}</b><small>${fullDate(r.added.slice(0, 10))} · ${kb(r.size)}</small></span></button>
+          <button class="btn link danger-link" type="button" data-rcpt-del="${r.id}">מחיקה</button>
+        </div>`).join("") || `<div class="row"><span class="val">אין קבלות</span></div>`}
+      <label class="row rcpt-add"><span>+ צירוף קבלה (PDF)</span><input id="rcptFile" type="file" accept="application/pdf,.pdf" hidden></label>
+    </div>
+    <p class="footnote">הקבלות נשמרות מוצפנות באייפון בלבד ולא נכללות בקובץ הגיבוי.</p>`;
+}
+function bindReceipts(key, rerender) {
+  const inp = document.getElementById("rcptFile");
+  if (inp) inp.addEventListener("change", async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    if (await addReceipt(key, f)) { toast("הקבלה נשמרה"); rerender(); }
+  });
+  document.querySelectorAll("[data-rcpt]").forEach(b => b.addEventListener("click", () => openReceipt(b.dataset.rcpt)));
+  document.querySelectorAll("[data-rcpt-del]").forEach(b => b.addEventListener("click", () => armed(b, async () => {
+    await deleteReceipt(b.dataset.rcptDel); toast("נמחק"); rerender();
+  })));
+}
+
+const RENT = "home_fixed/rent";
+const rentPaidIn = cd => txInCycle(cd).some(t => t.category === RENT && spent(t) > 0);
+const rentAmount = () => validKey(RENT) ? billInfo(RENT).perPayment : null;
+/* האם יש נתוני עו"ש שמכסים את כל המחזור (כדי לא להתריע על חודש שעוד לא יובא מהבנק) */
+const bankCovers = cd => { const w = cycleWindow(cd); return data.tx.some(t => t.source === "bank" && t.date >= w.to); };
+/* אחרי ייבוא: לכל מחזור שיובא, בודקים את המחזור שלפניו */
+function rentImportCheck(cycles) {
+  if (!validKey(RENT)) return;
+  const all = cycleDates(), missing = new Set();
+  for (const cd of cycles) {
+    const prev = all[all.indexOf(cd) - 1];
+    if (prev && bankCovers(prev) && !rentPaidIn(prev)) missing.add(prev);
+  }
+  if (!missing.size) return;
+  redAlert({ title: "שכר דירה לא נמשך", intro: "לא נמצאה משיכת צ'ק של שכר דירה בעו\"ש בחודש:",
+    items: [...missing].sort().map(cd => [cycleLabel(cd), `חיוב ${fullDate(cd)}`]),
+    note: "אולי הצ'ק עוד לא הופקד, נמשך בחודש אחר, או שהתנועה לא סווגה לשכר דירה." });
 }
 
 /* ========= רכיב מקלדת קוד ========= */
@@ -1754,7 +1858,11 @@ function homeWithData(st) {
   const card = data.cards.find(c => c.id === st.cardId);
   const tx = txInCycle(st.chargeDate);
   const open = isOpen(st);
-  const total = tx.reduce((a, t) => a + spent(t), 0);
+  let total = tx.reduce((a, t) => a + spent(t), 0);
+  // החודש האחרון: אם הצ'ק של שכר הדירה עוד לא נמשך, הוא נכלל בסך ההוצאות
+  const rentAmt = rentAmount();
+  const rentPending = st.chargeDate === cycleDates().slice(-1)[0] && rentAmt != null && !rentPaidIn(st.chargeDate);
+  if (rentPending) total += rentAmt;
   const byCat = cats().map(c => ({ id: c.id, label: c.short, color: c.color, sum: tx.filter(t => catTop(t.category) === c).reduce((a, t) => a + spent(t), 0) }));
   const unc = tx.filter(t => !t.category).reduce((a, t) => a + spent(t), 0);
   if (unc) byCat.push({ id: "none", label: "ממתין לסיווג", color: "var(--muted)", sum: unc });
@@ -1773,6 +1881,7 @@ function homeWithData(st) {
       </div>
       <div class="hero-label">סך ההוצאות</div>
       <div class="hero-num">${fmtMoney(total)}</div>
+      ${rentPending ? `<div class="hero-rent">(כולל שכ״ד ${fmtMoney(rentAmt)}, עוד לא נמשך)</div>` : ""}
       <div class="hero-sub">
         ${esc(card ? card.nickname : "כרטיס")} · ${fmtMoney(st.total)} · ${open ? "לחיוב ב-" : "חויב ב-"}${ddmm(st.chargeDate)}
         ${st.verified ? "" : ` · <span class="hero-warn">לא תואם לקובץ</span>`}
@@ -2117,7 +2226,7 @@ function renderImport() {
 
   saveBtn.addEventListener("click", async () => {
     saveBtn.disabled = true; saveBtn.textContent = "מצפין ושומר…";
-    let latest = null;
+    let latest = null; const importedCycles = new Set(), bankNew = [];
     for (const p of parsed.filter(x => x.ok && x.kind === "cal")) {
       const r = p.res;
       let card = data.cards.find(c => c.last4 === r.last4);
@@ -2146,6 +2255,7 @@ function renderImport() {
         data.tx.push(nt);
       });
       if (!latest || stmt.chargeDate > latest.chargeDate) latest = stmt;
+      importedCycles.add(stmt.chargeDate);
     }
     for (const p of parsed.filter(x => x.ok && x.kind === "bank")) {
       const r = p.res;
@@ -2161,11 +2271,12 @@ function renderImport() {
           currency: "ILS", type: kind, branch: "", installment: null, pending: false, immediate: false,
           category: null, catSource: null, needsReview: false, note: "" };
         const c = classify(nt); nt.category = c.cat; nt.catSource = c.cat ? "auto" : null; nt.needsReview = !c.sure;
-        data.tx.push(nt);
+        data.tx.push(nt); bankNew.push(nt.date);
       });
       if (r.latestBalance != null && (!acc.latestDate || r.latestDate >= acc.latestDate)) { acc.latestBalance = r.latestBalance; acc.latestDate = r.latestDate; }
     }
     matchCardPayments();
+    for (const d of bankNew) { const cd = cycleOf(d); if (cd) importedCycles.add(cd); }
     try {
       await saveData();
       if (latest) selectedStatementId = latest.id;
@@ -2173,6 +2284,7 @@ function renderImport() {
       renderHome();
       const q = reviewQueue().length;
       toast(q ? `הייבוא נשמר · ${q} ממתינות לסיווג` : "הייבוא נשמר");
+      rentImportCheck(importedCycles);
     } catch {
       saveBtn.disabled = false; saveBtn.textContent = "שמירה";
       toast("השמירה נכשלה. נסה שוב");
@@ -2224,10 +2336,13 @@ function renderBillEdit(key) {
     <button class="btn" id="saveBill" type="button">שמירה</button>
     <div class="section-label">תשלומים שזוהו</div>
     <div class="group">${info.pays.length ? [...info.pays].reverse().map(txRow).join("") : `<div class="row"><span class="val">אין עדיין</span></div>`}</div>
+    ${receiptsSection(key)}
     ${catTop(key) && catTop(key).subs.length > 1 ? `<div class="group"><div class="row"><button class="btn link danger-link" id="delBill" type="button">מחיקת התשלום הקבוע</button></div></div>
     <p class="footnote">עסקאות שסווגו אליו יחזרו ל"ממתין לסיווג".</p>` : ""}`);
+  bindReceipts(key, () => renderBillEdit(key));
   const del = document.getElementById("delBill");
   if (del) del.addEventListener("click", () => armed(del, async () => {
+    for (const r of receiptsOf(key)) await deleteReceipt(r.id);
     const c = catTop(key); c.subs = c.subs.filter(x => x[0] !== key.split("/")[1]);
     dropKeys(k => k === key);
     if (data.bills) delete data.bills[billStoreKey(key)];
@@ -2364,7 +2479,7 @@ function billsBody() {
       ${infos.map(b => `
         <button class="row bill" type="button" data-bill="${b.key}">
           <span class="bill-main">
-            <b>${esc(b.label)}</b>
+            <b>${esc(b.label)}${receiptsOf(b.key).length ? ` <span class="clip" aria-label="${receiptsOf(b.key).length} קבלות">📎${receiptsOf(b.key).length > 1 ? receiptsOf(b.key).length : ""}</span>` : ""}</b>
             <small>${FREQ.find(f => f[0] === b.cfg.freq)[1]}${b.range ? " · משתנה" : b.cfg.manual != null ? " · סכום ידני" : ""}</small>
             ${lastPaidLine(b)}
             ${b.range && b.lo != null && b.hi != null && b.hi - b.lo > 0.009 ? `<small>טווח ${rangeTxt(b.lo, b.hi)} לחודש${b.cfg.freq === 1 && b.actual > b.hi + 0.009 ? ` · <span class="pill warn">מעל הטווח</span>` : ""}</small>` : ""}
