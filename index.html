@@ -513,7 +513,7 @@ button.panel.budget-card { display: flex; flex-direction: column; align-items: s
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "6.3.0";
+const APP_VERSION = "6.3.1";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -1960,7 +1960,7 @@ const budgetCfg = () => {
   b.alertAt = b.alertAt != null ? b.alertAt : 1500;
   b.incl = b.incl || {};
   b.items = b.items || [];
-  b.cig = Object.assign({ on: true, price: 40, target: 29, bought: {} }, b.cig || {});
+  b.cig = Object.assign({ on: true, price: 40, perDay: 1, stock: 0, stockAsOf: null }, b.cig || {});
   return b;
 };
 function budgetPeriod(iso = todayISO()) {
@@ -2007,15 +2007,18 @@ function budgetCalc(P = budgetPeriod()) {
     const estimated = info.range || (freq > 1 && !paid);
     const note = remaining <= 0 ? (paid ? `ירד ${fmtMoney(paid)} ✓` : "")
       : paid > 0 ? `ירדו ${fmtMoney(paid)} מתוך כ-${fmtMoney(amt)} · משוער`
-      : stale ? "לא שולם מזמן" : estimated ? "משוער · עוד לא ירד" : "עוד לא ירד";
+      : stale ? "לא שולם מזמן" : freq > 1 ? `משוער · חשבון מלא ל-${freq} חודשים · עוד לא ירד` : estimated ? "משוער · עוד לא ירד" : "עוד לא ירד";
     lines.push({ kind: "bill", key, label, remaining, paid, amt, incl, note, pending: remaining > 0 });
   }
   // סיגריות
-  const cig = b.cig, bought = cig.bought[P.start] || 0;
-  const cigLine = cig.on ? { kind: "cig", key: "cig", label: "סיגריות", bought, target: cig.target, price: cig.price,
-    remaining: round2(Math.max(0, cig.target - bought) * cig.price), incl: true, pending: bought < cig.target,
-    pace: Math.round(cig.target * Math.min(1, (dayDiff(P.start, todayISO()) + 1) / (dayDiff(P.start, P.end) + 1))) } : null;
-  if (cigLine) cigLine.note = cigLine.remaining > 0 ? `משוער · עוד ${cig.target - bought} קופסאות` : "הגעת ליעד החודש";
+  // סיגריות: קופסה ליום, מחר ועד סוף החודש, פחות מה שיש עליי (המלאי יורד לבד בקופסה ליום מאז שעודכן)
+  const cig = b.cig, today = todayISO();
+  const stockNow = cig.stockAsOf ? Math.max(0, (cig.stock || 0) - dayDiff(cig.stockAsOf, today) * cig.perDay) : (cig.stock || 0);
+  const daysAhead = Math.max(0, dayDiff(today, P.end));                     // ממחר עד ה-9, כולל
+  const need = Math.max(0, Math.round(daysAhead * cig.perDay - stockNow));
+  const cigLine = cig.on ? { kind: "cig", key: "cig", label: "סיגריות", stock: stockNow, daysAhead, need, price: cig.price,
+    remaining: round2(need * cig.price), incl: true, pending: need > 0,
+    note: need > 0 ? `משוער · עוד ${need} קופסאות עד ${ddmm(P.end)}` : `יש מספיק עד ${ddmm(P.end)}` } : null;
   // פריטים נוספים
   const items = b.items.filter(it => it.recurring || it.period === P.start).map(it => {
     const paid = it.cat ? paidIn(txs, it.cat) : Number((it.paid || {})[P.start] || 0);
@@ -2107,17 +2110,20 @@ function renderBudget() {
       </div>
       ${r.cigLine ? `
       <div class="row">
-        <span class="bill-main"><b>קניתי החודש</b><small>${r.cigLine.bought} מתוך ${r.cigLine.target} · לפי התאריך בערך ${r.cigLine.pace}</small></span>
+        <span class="bill-main"><b>יש עליי עכשיו</b><small>קופסאות שלא נפתחו</small></span>
         <span class="stepper">
-          <button type="button" class="icon-btn" id="cigMinus" aria-label="פחות קופסה">−</button>
-          <b class="mid-num" aria-live="polite">${r.cigLine.bought}</b>
+          <button type="button" class="icon-btn" id="cigMinus" aria-label="קופסה אחת פחות">−</button>
+          <b class="mid-num" aria-live="polite">${r.cigLine.stock}</b>
           <button type="button" class="icon-btn" id="cigPlus" aria-label="עוד קופסה">+</button>
         </span>
       </div>
-      <div class="row"><span class="bill-main"><b>צפוי לרדת</b><small class="est">${esc(r.cigLine.note)}</small></span>
+      <div class="row"><button class="btn link" id="cigPack" type="button">+10 (קניתי קרטון)</button>
+        <button class="btn link" id="cigZero" type="button">אין עליי</button></div>
+      <div class="row"><span class="bill-main"><b>צפוי לרדת</b><small class="est">${esc(r.cigLine.note)}</small>
+        <small>${r.cigLine.daysAhead} ימים ממחר עד ${ddmm(r.P.end)}, קופסה ליום${r.cigLine.stock ? `, פחות ${r.cigLine.stock} שיש עליך` : ""}</small></span>
         <span class="bill-amt"><b>${r.cigLine.remaining ? fmtMoney(r.cigLine.remaining) : "—"}</b></span></div>` : ""}
     </div>
-    <p class="footnote">קופסאות שכבר קנית נספרות דרך העסקאות. כאן נספרות רק הקופסאות שעוד צפויות, לפי ${fmtMoney(b.cig.price)} לקופסה.</p>
+    <p class="footnote">קופסאות שכבר קנית נספרות דרך העסקאות. המספר "יש עליי" יורד לבד בקופסה ליום, כך שלא חייבים לעדכן כל יום. מחיר: ${fmtMoney(b.cig.price)} לקופסה.</p>
 
     <div class="section-label">פריטים נוספים</div>
     <div class="group">${r.items.map(lineRow).join("") || `<div class="row"><span class="val">אין</span></div>`}</div>
@@ -2140,7 +2146,6 @@ function renderBudget() {
       <div class="row"><label for="bAlert">להתריע כשנשאר פחות מ-</label>${num("bAlert", b.alertAt)}</div>
       <div class="row"><label for="bSal">משכורת נטו</label>${num("bSal", fin().salary ? fin().salary.amount : null)}</div>
       <div class="row"><label for="bCigP">מחיר קופסה</label>${num("bCigP", b.cig.price)}</div>
-      <div class="row"><label for="bCigT">קופסאות לחודש</label>${num("bCigT", b.cig.target)}</div>
     </div>
     <button class="btn" id="saveBudget" type="button">שמירה</button>
     <p class="footnote">"משוער" ו"עוד לא ירד" = סכום שנכלל בחישוב אבל עוד לא הופיע בעסקאות. כשהחיוב האמיתי מגיע הוא מחליף את ההערכה, ולא נספר פעמיים.</p>`);
@@ -2154,17 +2159,21 @@ function renderBudget() {
   }));
   document.querySelectorAll("[data-item]").forEach(el => el.addEventListener("click", () => renderBudgetItem(el.dataset.item)));
   const cigOn = document.getElementById("cigOn"); cigOn.addEventListener("change", async () => { b.cig.on = cigOn.checked; await save(); });
-  const step = async d => { const k = r.P.start; b.cig.bought[k] = Math.max(0, (b.cig.bought[k] || 0) + d); await save(); };
+  const setStock = async n => { b.cig.stock = Math.max(0, n); b.cig.stockAsOf = todayISO(); await save(); };
+  const step = d => setStock((r.cigLine ? r.cigLine.stock : 0) + d);
+  const pk = document.getElementById("cigPack"), zr = document.getElementById("cigZero");
+  if (pk) pk.addEventListener("click", () => step(10));
+  if (zr) zr.addEventListener("click", () => setStock(0));
   const mi = document.getElementById("cigMinus"), pl = document.getElementById("cigPlus");
   if (mi) mi.addEventListener("click", () => step(-1));
   if (pl) pl.addEventListener("click", () => step(1));
   document.getElementById("addItem").addEventListener("click", () => renderBudgetItem(null));
   document.getElementById("saveBudget").addEventListener("click", async () => {
     const val = id => { const v = document.getElementById(id).value.trim(); return v === "" ? null : parseNum(v); };
-    const lim = val("bLimit"), al = val("bAlert"), sal = val("bSal"), cp = val("bCigP"), ct = val("bCigT");
-    if ([lim, al, sal, cp, ct].some(v => v != null && !(isFinite(v) && v >= 0))) { toast("יש ערך לא תקין"); return; }
+    const lim = val("bLimit"), al = val("bAlert"), sal = val("bSal"), cp = val("bCigP");
+    if ([lim, al, sal, cp].some(v => v != null && !(isFinite(v) && v >= 0))) { toast("יש ערך לא תקין"); return; }
     b.limit = lim; b.alertAt = al != null ? al : 1500;
-    if (cp != null) b.cig.price = cp; if (ct != null) b.cig.target = Math.round(ct);
+    if (cp != null) b.cig.price = cp;
     const f = data.finance = data.finance || {};
     f.salary = sal == null ? null : { amount: sal, day: f.salary && f.salary.day ? f.salary.day : 9 };
     await saveData(); toast("נשמר"); renderBudget();
