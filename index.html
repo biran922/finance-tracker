@@ -430,6 +430,17 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 
 /* חלונית תחתונה */
 .sheet-wrap { position: fixed; inset: 0; z-index: 45; }
+.alert-wrap { position: fixed; inset: 0; z-index: 90; background: rgba(60,6,6,.72); display: flex; align-items: center; justify-content: center; padding: 20px; }
+.alert-card { width: 100%; max-width: 420px; background: #b3261e; color: #fff; border-radius: 24px; padding: 26px 22px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
+.alert-icon { width: 56px; height: 56px; border-radius: 50%; background: #fff; color: #b3261e; font: 700 34px/56px var(--font-display); text-align: center; align-self: center; }
+.alert-card h2 { font: 700 26px/1.2 var(--font-display); text-align: center; }
+.alert-card p { font-size: 16px; line-height: 1.45; }
+.alert-card ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.alert-card li { display: flex; justify-content: space-between; gap: 10px; background: rgba(255,255,255,.14); border-radius: 14px; padding: 12px 14px; font-size: 17px; }
+.alert-card li span { opacity: .9; font-size: 15px; }
+.alert-card .alert-note { font-size: 14px; opacity: .9; }
+.alert-card .alert-ok { background: #fff; color: #b3261e; font-weight: 700; }
+.alert-card .alert-snooze { background: transparent; color: #fff; border: 1.5px solid rgba(255,255,255,.7); }
 .sheet-backdrop { position: absolute; inset: 0; background: rgba(8,14,12,.38); opacity: 0; transition: opacity .25s; }
 .sheet {
   position: absolute; inset: auto 0 0 0; margin: 0 auto; max-width: 520px; max-height: 86vh; overflow-y: auto;
@@ -464,7 +475,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "6.0.0";
+const APP_VERSION = "6.1.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -696,6 +707,7 @@ async function saveSettings() { await kvSet("settings", await encryptJSON(settin
 
 function lock() {
   closeSheets();
+  const ba = document.getElementById("billAlert"); if (ba) ba.remove();
   dek = null; settings = null; data = null; hiddenAt = null;
   state = "locked";
   renderLock();
@@ -708,6 +720,42 @@ async function finishUnlock(raw) {
   try { await loadData(); } catch { data = emptyData(); toast("לא הצלחתי לקרוא את הנתונים השמורים"); }
   state = "unlocked";
   renderHome();
+  showBillAlert();
+}
+
+/* ========= התראה: ארנונה / מים / חשמל שלא שולמו בחודשיים וחצי האחרונים ========= */
+const ALERT_BILLS = ["home_fixed/arnona", "home_fixed/water", "home_fixed/electricity"];
+function overdueBills() {
+  if (!data || !data.tx.length) return [];
+  const cutoff = addDays(addMonths(todayISO(), -2), -15);           // חודשיים וחצי אחורה
+  return ALERT_BILLS.filter(validKey).map(key => ({ key, label: (subOf(key) || [, key])[1], last: billInfo(key).lastDate }))
+    .filter(b => !b.last || b.last < cutoff);
+}
+function showBillAlert() {
+  if (data.billAlertSnooze && data.billAlertSnooze > todayISO()) return;
+  const list = overdueBills(); if (!list.length) return;
+  const old = document.getElementById("billAlert"); if (old) old.remove();
+  const el = document.createElement("div");
+  el.id = "billAlert"; el.className = "alert-wrap";
+  el.setAttribute("role", "alertdialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-labelledby", "baTitle");
+  el.innerHTML = `
+    <div class="alert-card">
+      <div class="alert-icon" aria-hidden="true">!</div>
+      <h2 id="baTitle">כדאי לבדוק את החשבונות</h2>
+      <p>לא נמצא תשלום בחודשיים וחצי האחרונים עבור:</p>
+      <ul>${list.map(b => `<li><b>${esc(b.label)}</b><span>${b.last ? `אחרון ${fullDate(b.last)}` : "לא נמצא תשלום"}</span></li>`).join("")}</ul>
+      <p class="alert-note">אולי החשבון עוד לא הגיע, שולם בדרך אחרת, או שהחיוב לא סווג נכון.</p>
+      <button class="btn alert-ok" id="baOk" type="button">הבנתי, אבדוק</button>
+      <button class="btn alert-snooze" id="baSnooze" type="button">לא להציג שוב לשבוע</button>
+    </div>`;
+  document.body.appendChild(el);
+  document.body.style.overflow = "hidden";
+  const close = () => { el.remove(); document.body.style.overflow = ""; };
+  el.querySelector("#baOk").addEventListener("click", close);
+  el.querySelector("#baSnooze").addEventListener("click", async () => {
+    data.billAlertSnooze = addDays(todayISO(), 7); await saveData(); close(); toast("לא יוצג שוב עד " + fullDate(data.billAlertSnooze));
+  });
+  el.querySelector("#baOk").focus();
 }
 
 /* ========= רכיב מקלדת קוד ========= */
