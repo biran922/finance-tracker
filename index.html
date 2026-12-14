@@ -266,6 +266,11 @@ button.summary { border: 0; cursor: pointer; text-align: right; font: inherit; c
 .group .row.bill:first-child { border-top: 0; }
 .bill-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .bill-main small { color: var(--muted); font-size: 13px; }
+.bill-main .lastpaid { color: var(--ink); }
+.bill-main .lastpaid.none { color: var(--muted); }
+.bill-main .lastpaid.late { color: #a35f00; }
+:root[data-theme="dark"] .bill-main .lastpaid.late { color: #ffbe55; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .bill-main .lastpaid.late { color: #ffbe55; } }
 .bill-amt { display: flex; flex-direction: column; align-items: flex-end; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .bill-amt small { color: var(--muted); font-size: 12px; }
 .field.small { width: 9em; flex: none; text-align: left; direction: ltr; }
@@ -459,7 +464,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "5.9.0";
+const APP_VERSION = "6.0.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -1078,7 +1083,7 @@ function toISODate(v) {
   return `${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
 }
 const cleanBankDesc = d => String(d || "").replace(/\s+/g, " ").trim()
-  .replace(/(שיק|צ'?ק)\s*:\s*\d+/g, "$1")          // מספר צ'ק לא נשמר
+  .replace(/(שיק|צ['׳]?ק)\s*:\s*\d+/g, "$1")          // מספר צ'ק לא נשמר
   .replace(/\d[\d\-\/ ]{5,}\d/g, "•••");             // רצפי ספרות ארוכים (מספרי חשבון וכו') לא נשמרים
 function bankKind(desc, signed) {
   if (/כ\.?\s?א\.?\s?ל|כאל|ישראכרט|מקס איט|לאומי קארד|אמריקן אקספרס|דיינרס/.test(desc)) return "card_payment";
@@ -1167,7 +1172,8 @@ function billInfo(key) {
     monthly = perPayment != null ? perPayment / cfg.freq : null;
     lo = hi = monthly;
   }
-  return { key, cfg, pays, last, lastDate: lastOcc ? lastOcc.date : null, wholeBill: !!(lastOcc && lastOcc.whole),
+  return { key, cfg, pays, last, lastDate: lastOcc ? lastOcc.date : null, lastAmount: lastOcc ? round2(lastOcc.value) : null,
+    lastOpen: !!(lastOcc && lastOcc.open), wholeBill: !!(lastOcc && lastOcc.whole),
     perPayment, monthly, lo, hi, hist: hs, range: cfg.kind === "range",
     nextDue: lastOcc ? addMonths(lastOcc.date, cfg.freq) : null };
 }
@@ -1283,17 +1289,21 @@ const BUILTIN = [
 const normMerchant = s => String(s).toLowerCase().replace(/\*.*$/, "").replace(/[\d"'׳״\-–_.,()]+/g, " ").replace(/\s+/g, " ").trim();
 const isTransferLike = t => t.type === "cash" || /^bit\b|העברה|paybox|משיכת מזומן/i.test(t.merchant);
 
+/* משיכת צ'ק מהעו"ש = שכר דירה, תמיד (כל הכתיבים: שיק, צ'ק, צ׳ק, צק, שקים) */
+const CHEQUE = /שיק|שקים|צ['׳]?ק|cheque/i;
+const isCheque = t => t.source === "bank" && t.kind === "expense" && CHEQUE.test(t.merchant || "");
 function classify(t) {
+  if (isCheque(t) && validKey("home_fixed/rent")) {
+    // ודאי כשהסכום שווה לשכר הדירה שהוזן ידנית; בלי סכום ידני — כל צ'ק נחשב ודאי
+    const rent = billCfg("home_fixed/rent").manual;
+    return { cat: "home_fixed/rent", sure: rent == null || Math.abs(t.charge - rent) < 0.01 };
+  }
   const key = normMerchant(t.merchant);
   const mr = data.rules.merchant[key];
   if (mr !== undefined && (mr === "" || validKey(mr))) return { cat: mr || null, sure: !!mr };
   if (t.source === "bank") {
     if (t.kind !== "expense") return { cat: null, sure: true };
     if (/עמל|מס במקור|דמי ניהול/.test(t.merchant)) return { cat: "other/bank_fees", sure: true };
-    if (/משיכת (שיק|צ'ק)/.test(t.merchant)) {
-      const rent = billCfg("home_fixed/rent").manual;
-      return { cat: "home_fixed/rent", sure: rent != null && Math.abs(t.charge - rent) < 0.01 };
-    }
     return { cat: null, sure: false };
   }
   if (t.type === "cash") return { cat: null, sure: false };
@@ -1491,7 +1501,7 @@ function parseCal(rows) {
 }
 
 /* ========= נתונים (מוצפנים) ========= */
-const emptyData = () => ({ v: 9, statsFrom: null, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
+const emptyData = () => ({ v: 10, statsFrom: null, cards: [], statements: [], tx: [], rules: { merchant: {}, sector: {} },
   cats: JSON.parse(JSON.stringify(DEFAULT_CATS)), accounts: [], bills: {}, finance: { portfolio: null, earmarks: [] } });
 async function loadData() {
   const box = await kvGet("data");
@@ -1558,6 +1568,11 @@ async function loadData() {
     for (const [k, v] of Object.entries(data.rules.merchant)) if (v === "home_var/groceries" && !SUPERMARKETS.test(k)) delete data.rules.merchant[k];
     if (data.rules.sector["מזון ומשקאות"] === "home_var/groceries") data.rules.sector["מזון ומשקאות"] = "";
     data.v = 9; reclassifyAll(); await saveData();
+  }
+  if (data.v < 10) {                              // 6.0: כל משיכת צ'ק = שכר דירה, גם אם סווגה קודם אחרת
+    for (const k of Object.keys(data.rules.merchant)) if (CHEQUE.test(k)) delete data.rules.merchant[k];
+    data.tx.forEach(t => { if (isCheque(t) && t.catSource === "user" && t.category !== "home_fixed/rent") { t.catSource = null; } });
+    data.v = 10; reclassifyAll(); await saveData();
   }
 }
 async function saveData() { await kvSet("data", await encryptJSON(data)); }
@@ -2131,6 +2146,10 @@ function renderBillEdit(key) {
   const info = billInfo(key), s = subOf(key);
   screen(`
     ${topbar(s ? s[1] : "חשבון")}
+    <article class="panel"><div class="duo">
+      <div><small>שולם לאחרונה</small><b class="mid-num">${info.lastDate ? fullDate(info.lastDate) : "—"}</b></div>
+      <div><small>סכום${info.lastOpen ? " עד כה" : ""}</small><b class="mid-num">${info.lastAmount != null ? fmtMoney(info.lastAmount) : "—"}</b></div>
+    </div>${info.lastDate ? "" : `<p class="footnote" style="margin:10px 0 0">עוד לא נמצא תשלום שסווג לכאן.</p>`}</article>
     <div class="segctl" role="tablist" aria-label="סוג">
       <button type="button" role="tab" data-kind="fixed" aria-selected="${!info.range}">סכום קבוע</button>
       <button type="button" role="tab" data-kind="range" aria-selected="${info.range}">משתנה (טווח)</button>
@@ -2260,6 +2279,16 @@ function renderFixed() {
   document.querySelectorAll("[data-tx]").forEach(b => b.addEventListener("click", () => renderCategorize(b.dataset.tx)));
 }
 
+/* שורת "שולם לאחרונה": תאריך התשלום האחרון שזוהה וסכומו, או הודעה שעוד לא נמצא */
+const fullDate = iso => new Date(iso + "T12:00:00").toLocaleDateString("he-IL", { day: "numeric", month: "numeric", year: "2-digit" });
+function lastPaidLine(b) {
+  if (!b.lastDate) return `<small class="lastpaid none">עוד לא נמצא תשלום</small>`;
+  const days = Math.round((new Date(todayISO()) - new Date(b.lastDate)) / 864e5);
+  const ago = days <= 0 ? "היום" : days === 1 ? "אתמול" : days < 60 ? `לפני ${days} ימים` : `לפני ${Math.round(days / 30)} חודשים`;
+  const late = b.nextDue && b.nextDue < addDays(todayISO(), -10);   // עבר יותר מ-10 ימים מהמועד הצפוי
+  const amt = b.monthly == null || Math.abs(b.lastAmount - b.monthly) > 0.009 ? ` · ${fmtMoney(b.lastAmount)}${b.lastOpen ? " עד כה" : ""}` : "";
+  return `<small class="lastpaid${late ? " late" : ""}">שולם לאחרונה ${fullDate(b.lastDate)} · ${ago}${amt}</small>`;
+}
 function billsBody() {
   const groups = FIXED_CATS.map(id => cats().find(c => c.id === id)).filter(Boolean);
   if (!groups.length) return `<p class="footnote">קטגוריות החשבונות הקבועים נמחקו. אפשר להוסיף אותן מחדש בהגדרות ← קטגוריות.</p>`;
@@ -2288,7 +2317,8 @@ function billsBody() {
         <button class="row bill" type="button" data-bill="${b.key}">
           <span class="bill-main">
             <b>${esc(b.label)}</b>
-            <small>${FREQ.find(f => f[0] === b.cfg.freq)[1]}${b.range ? " · משתנה" : b.cfg.manual != null ? " · סכום ידני" : ""}${b.lastDate ? ` · אחרון ${ddmm(b.lastDate)}` : b.monthly == null ? " · עוד לא זוהה" : ""}</small>
+            <small>${FREQ.find(f => f[0] === b.cfg.freq)[1]}${b.range ? " · משתנה" : b.cfg.manual != null ? " · סכום ידני" : ""}</small>
+            ${lastPaidLine(b)}
             ${b.range && b.lo != null && b.hi != null && b.hi - b.lo > 0.009 ? `<small>טווח ${rangeTxt(b.lo, b.hi)} לחודש${b.cfg.freq === 1 && b.actual > b.hi + 0.009 ? ` · <span class="pill warn">מעל הטווח</span>` : ""}</small>` : ""}
             ${!b.range && b.wholeBill && b.cfg.manual == null ? `<small>חשבון של ${fmtMoney(b.perPayment)} בתשלומים</small>` : ""}
           </span>
