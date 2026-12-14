@@ -437,6 +437,36 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 .rcpt-txt small { color: var(--muted); font-size: 13px; }
 .rcpt-add { color: var(--accent); font-weight: 600; cursor: pointer; }
 .clip { font-size: 13px; font-weight: 400; }
+button.panel.budget-card { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.budget-card .budget-top .bill-main { align-items: flex-start; }
+.budget-top { display: flex; justify-content: space-between; align-items: center; width: 100%; }
+.budget-bar { display: block; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; width: 100%; }
+.budget-bar i { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+.budget-card.warn .budget-bar i, .budget-hero.warn .budget-bar i { background: var(--danger); }
+.budget-card.warn .mid-num, .budget-hero.warn .big-num { color: var(--danger); }
+.budget-card.warn { box-shadow: 0 0 0 1.5px var(--danger) inset, var(--elev); }
+.budget-sub { color: var(--muted); font-size: 13px; }
+.budget-card.warn .budget-sub { color: var(--danger); font-weight: 600; }
+.budget-hero small { color: var(--muted); font-size: 13px; }
+.budget-hero .big-num { font: 700 38px/1.1 var(--font-display); font-variant-numeric: tabular-nums; }
+.budget-hero .pill { align-self: flex-start; }
+.calc { display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
+.calc div { display: flex; justify-content: space-between; gap: 10px; }
+.calc b, .calc-group b { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.calc .tot, .calc-group .tot { border-top: 1px solid var(--line); padding-top: 8px; font-weight: 700; }
+.calc-group .tot { background: var(--bg); }
+.calc-group b.neg { color: var(--danger); }
+.bline { align-items: flex-start; }
+.bline .binc { width: 20px; height: 20px; accent-color: var(--accent); margin-top: 2px; flex: none; }
+.bline .bill-main { flex: 1; }
+.bline.off .bill-main, .bline.off .bill-amt { opacity: .45; }
+.bline small.est { color: #a35f00; }
+:root[data-theme="dark"] .bline small.est { color: #ffbe55; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .bline small.est { color: #ffbe55; } }
+.stepper { display: flex; align-items: center; gap: 10px; }
+.stepper .icon-btn { width: 40px; height: 40px; font-size: 22px; }
+.check-inline { display: flex; align-items: center; gap: 10px; }
+.check-inline input { width: 20px; height: 20px; accent-color: var(--accent); }
 .hero-rent { font-size: 14px; opacity: .85; margin-top: -2px; }
 .alert-wrap { position: fixed; inset: 0; z-index: 90; background: rgba(60,6,6,.72); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .alert-card { width: 100%; max-width: 420px; background: #b3261e; color: #fff; border-radius: 24px; padding: 26px 22px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
@@ -483,7 +513,7 @@ details.fold[open] summary::before { transform: rotate(-90deg); }
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "6.2.0";
+const APP_VERSION = "6.3.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -720,7 +750,7 @@ async function saveSettings() { await kvSet("settings", await encryptJSON(settin
 
 function lock() {
   closeSheets();
-  const ba = document.getElementById("billAlert"); if (ba) ba.remove();
+  const ba = document.getElementById("billAlert"); if (ba) ba.remove(); alertQueue = []; document.body.style.overflow = "";
   dek = null; settings = null; data = null; hiddenAt = null; receipts = [];
   state = "locked";
   renderLock();
@@ -735,6 +765,7 @@ async function finishUnlock(raw) {
   state = "unlocked";
   renderHome();
   showBillAlert();
+  showBudgetAlert();
 }
 
 /* ========= התראה: ארנונה / מים / חשמל שלא שולמו בחודשיים וחצי האחרונים ========= */
@@ -746,8 +777,10 @@ function overdueBills() {
     .filter(b => !b.last || b.last < cutoff);
 }
 /* חלון התראה אדום שחוסם את המסך עד לחיצה על כפתור */
-function redAlert({ title, intro, items, note, snooze }) {
-  const old = document.getElementById("billAlert"); if (old) old.remove();
+let alertQueue = [];
+function redAlert(opts) {
+  if (document.getElementById("billAlert")) { alertQueue.push(opts); return; }
+  const { title, intro, items, note, snooze } = opts;
   const el = document.createElement("div");
   el.id = "billAlert"; el.className = "alert-wrap";
   el.setAttribute("role", "alertdialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-labelledby", "baTitle");
@@ -763,7 +796,7 @@ function redAlert({ title, intro, items, note, snooze }) {
     </div>`;
   document.body.appendChild(el);
   document.body.style.overflow = "hidden";
-  const close = () => { el.remove(); document.body.style.overflow = ""; };
+  const close = () => { el.remove(); document.body.style.overflow = ""; const next = alertQueue.shift(); if (next && state === "unlocked") redAlert(next); };
   el.querySelector("#baOk").addEventListener("click", close);
   if (snooze) el.querySelector("#baSnooze").addEventListener("click", async () => { await snooze(); close(); });
   el.querySelector("#baOk").focus();
@@ -1835,7 +1868,7 @@ function renderHome() {
     ${st ? homeWithData(st) : homeEmpty()}`);
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
   on("lockNow", lock); on("openImport", renderImport); on("emptyImport", renderImport);
-  on("openReview", renderReview); on("openMoney", renderFinance);
+  on("openReview", renderReview); on("openMoney", renderFinance); on("openBudget", renderBudget);
   on("toggleCats", () => { homeAllCats = !homeAllCats; renderHome(); });
   bindMonthPill(renderHome);
   document.querySelectorAll("[data-cat-go]").forEach(b => b.addEventListener("click", () => {
@@ -1888,6 +1921,8 @@ function homeWithData(st) {
       </div>
     </article>
 
+    ${budgetHomeCard()}
+
     ${queue ? `<button class="review-bar" id="openReview" type="button"><span class="count">${queue}</span><span>עסקאות ממתינות לסיווג</span><span aria-hidden="true">‹</span></button>` : ""}
 
     ${ranked.length ? `
@@ -1912,6 +1947,277 @@ function homeWithData(st) {
       <span class="bill-main"><small>שלי בפועל</small><b class="mid-num">${fmtMoney(m.mine)}</b></span>
       <span class="chev" aria-hidden="true">‹</span>
     </button>` : ""}`;
+}
+
+/* ========= תקציב חודשי: כמה נשאר לבזבז =========
+   חודש תקציב = מה-10 לחודש עד ה-9 בחודש הבא (החיוב של כאל ב-10 בחודש הבא).
+   ירד עד כה = כל ההוצאות בעסקאות של החודש (כרטיס לפי מועד החיוב, עו"ש לפי תאריך).
+   צפוי לרדת = מה שעוד לא ירד: תשלומים קבועים, סיגריות ופריטים שהוספת. כל שורה מחשבת
+   "נשאר = צפוי פחות מה שכבר ירד בפועל", כך ששום דבר לא נספר פעמיים. */
+const budgetCfg = () => {
+  const b = data.budget = data.budget || {};
+  b.limit = b.limit != null ? b.limit : null;
+  b.alertAt = b.alertAt != null ? b.alertAt : 1500;
+  b.incl = b.incl || {};
+  b.items = b.items || [];
+  b.cig = Object.assign({ on: true, price: 40, target: 29, bought: {} }, b.cig || {});
+  return b;
+};
+function budgetPeriod(iso = todayISO()) {
+  const [y, m, d] = iso.split("-").map(Number);
+  let start = `${y}-${String(m).padStart(2, "0")}-10`;
+  if (d < 10) start = addMonths(start, -1);
+  const charge = addMonths(start, 1);
+  return { start, end: addDays(charge, -1), charge };
+}
+const dayDiff = (a, b) => Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 864e5);
+/* האם תנועה שייכת לחודש התקציב, וכמה היא "הוצאה" */
+function inPeriod(t, P) {
+  if (t.source === "bank") return t.date >= P.start && t.date <= P.end;
+  const st = data.statements.find(s => s.id === t.statementId);
+  return !!st && Math.abs(dayDiff(st.chargeDate, P.charge)) <= 5;
+}
+const budgetAmt = t => t.source !== "bank" && t.pending ? ((!t.currency || t.currency === "ILS") ? Math.max(0, Math.abs(t.amount || 0)) : 0) : spent(t);
+const periodTx = P => data.tx.filter(t => inPeriod(t, P));
+const paidIn = (txs, key) => round2(txs.filter(t => t.category === key || (t.category && !key.includes("/") && t.category.split("/")[0] === key))
+  .reduce((a, t) => a + budgetAmt(t), 0));
+
+function budgetCalc(P = budgetPeriod()) {
+  const b = budgetCfg();
+  const txs = periodTx(P);
+  const spentSoFar = round2(txs.reduce((a, t) => a + budgetAmt(t), 0));
+  const lines = [], later = [];
+  // תשלומים קבועים
+  for (const c of FIXED_CATS.map(id => cats().find(x => x.id === id)).filter(Boolean)) for (const [sid, label] of c.subs) {
+    const key = `${c.id}/${sid}`, info = billInfo(key), freq = info.cfg.freq;
+    const paid = paidIn(txs, key);
+    const amt = info.range ? (info.monthly != null ? round2(info.monthly * freq) : null) : info.perPayment;
+    if (amt == null && !paid) continue;                                   // אין סכום ואין תשלום: אין מה להעריך
+    let due = freq === 1 || paid > 0;
+    if (!due && info.lastDate) {
+      const dueStart = addMonths(budgetPeriod(info.lastDate).start, freq);
+      due = P.start >= dueStart;
+      if (!due) { later.push({ label, next: dueStart }); continue; }
+    }
+    if (!due) continue;                                                   // דו-חודשי שעוד אין לו היסטוריה
+    // חשבון שכבר ירד החודש (או מגיע פעם בכמה חודשים) = החיוב האמיתי בלבד. משתנה חודשי (סופר) = הממוצע פחות מה שכבר ירד
+    const remaining = paid > 0 && (freq > 1 || !info.range) ? 0 : Math.max(0, round2((amt || 0) - paid));
+    const stale = key !== RENT && info.lastDate && info.lastDate < addMonths(P.start, -(freq + 1));
+    const incl = key in b.incl ? b.incl[key] : !stale;
+    const estimated = info.range || (freq > 1 && !paid);
+    const note = remaining <= 0 ? (paid ? `ירד ${fmtMoney(paid)} ✓` : "")
+      : paid > 0 ? `ירדו ${fmtMoney(paid)} מתוך כ-${fmtMoney(amt)} · משוער`
+      : stale ? "לא שולם מזמן" : estimated ? "משוער · עוד לא ירד" : "עוד לא ירד";
+    lines.push({ kind: "bill", key, label, remaining, paid, amt, incl, note, pending: remaining > 0 });
+  }
+  // סיגריות
+  const cig = b.cig, bought = cig.bought[P.start] || 0;
+  const cigLine = cig.on ? { kind: "cig", key: "cig", label: "סיגריות", bought, target: cig.target, price: cig.price,
+    remaining: round2(Math.max(0, cig.target - bought) * cig.price), incl: true, pending: bought < cig.target,
+    pace: Math.round(cig.target * Math.min(1, (dayDiff(P.start, todayISO()) + 1) / (dayDiff(P.start, P.end) + 1))) } : null;
+  if (cigLine) cigLine.note = cigLine.remaining > 0 ? `משוער · עוד ${cig.target - bought} קופסאות` : "הגעת ליעד החודש";
+  // פריטים נוספים
+  const items = b.items.filter(it => it.recurring || it.period === P.start).map(it => {
+    const paid = it.cat ? paidIn(txs, it.cat) : Number((it.paid || {})[P.start] || 0);
+    const remaining = Math.max(0, round2(it.amount - paid));
+    return { kind: "item", key: it.id, item: it, label: it.name, amt: it.amount, paid, remaining, incl: it.include !== false, pending: remaining > 0,
+      note: remaining <= 0 ? `שולם ${fmtMoney(paid)} ✓` : paid > 0 ? `שולמו ${fmtMoney(paid)} מתוך ${fmtMoney(it.amount)}` : "עוד לא שולם" };
+  });
+  const all = [...lines, ...(cigLine ? [cigLine] : []), ...items];
+  const expected = round2(all.filter(l => l.incl).reduce((a, l) => a + l.remaining, 0));
+  const used = round2(spentSoFar + expected);
+  const left = b.limit != null ? round2(b.limit - used) : null;
+  const latestTx = data.tx.filter(t => t.source === "bank" || t.statementId).reduce((a, t) => t.date > a ? t.date : a, "");
+  return { P, b, txs, spentSoFar, lines, later, cigLine, items, expected, used, left,
+    warn: left != null && left < b.alertAt, over: left != null && left < 0, latestTx,
+    daysLeft: Math.max(0, dayDiff(todayISO(), P.end) + 1), cash: budgetCash(P, expected) };
+}
+/* יתרה צפויה בעו"ש אחרי החיוב של כאל ב-10: יתרה עכשיו + משכורת (אם עוד לא נכנסה) − חיובי כרטיס שעוד לא ירדו − הצפוי */
+function budgetCash(P, expected) {
+  const m = moneyPicture();
+  if (m.bank == null) return null;
+  const sal = m.salary && m.salary.amount ? Number(m.salary.amount) : null;
+  const salaryIn = sal && data.tx.some(t => t.source === "bank" && t.kind === "income" && t.charge >= sal * 0.5 && t.date >= P.start && t.date <= addDays(P.end, 1));
+  const salary = sal && !salaryIn ? sal : 0;
+  const cardNow = round2(data.tx.filter(t => t.source !== "bank" && inPeriod(t, P)).reduce((a, t) => a + budgetAmt(t), 0));
+  const cardEarlier = round2(data.statements.filter(s => s.chargeDate > (m.bankDate || "") && s.chargeDate < addDays(P.charge, -5))
+    .reduce((a, s) => a + (Number(s.total) || 0), 0));
+  return { bank: m.bank, bankDate: m.bankDate, salary, salaryKnown: !!sal, cardNow, cardEarlier, expected,
+    after: round2(m.bank + salary - cardNow - cardEarlier - expected) };
+}
+
+function budgetHomeCard() {
+  const b = budgetCfg();
+  if (b.limit == null) return `
+    <button class="panel quiet" id="openBudget" type="button">
+      <span class="bill-main"><small>תקציב חודשי</small><b>הגדרת הגבלת הוצאות לחודש</b></span>
+      <span class="chev" aria-hidden="true">‹</span>
+    </button>`;
+  const r = budgetCalc();
+  const pctUsed = Math.min(100, Math.max(0, r.used / (b.limit || 1) * 100));
+  return `
+    <button class="panel budget-card${r.warn ? " warn" : ""}" id="openBudget" type="button">
+      <span class="budget-top">
+        <span class="bill-main"><small>נשאר לבזבז עד ${ddmm(r.P.end)}</small><b class="mid-num">${fmtMoney(r.left)}</b></span>
+        <span class="chev" aria-hidden="true">‹</span>
+      </span>
+      <span class="budget-bar" aria-hidden="true"><i style="width:${pctUsed}%"></i></span>
+      <small class="budget-sub">${r.over ? "חריגה מההגבלה" : r.warn ? "מתקרב להגבלה" : `מתוך ${fmtMoney(b.limit)} · כולל ${fmtMoney(r.expected)} שעוד צפוי לרדת`}</small>
+    </button>`;
+}
+
+function renderBudget() {
+  const r = budgetCalc(), b = r.b;
+  const pctUsed = b.limit ? Math.min(100, Math.max(0, r.used / b.limit * 100)) : 0;
+  const lineRow = l => `
+    <div class="row bline${l.incl ? "" : " off"}">
+      <input type="checkbox" class="binc" data-inc="${l.kind}|${l.key}" ${l.incl ? "checked" : ""} aria-label="לכלול את ${esc(l.label)}">
+      <span class="bill-main" ${l.kind === "item" ? `data-item="${l.key}" role="button" tabindex="0"` : ""}>
+        <b>${esc(l.label)}</b>${l.note ? `<small class="${l.pending ? "est" : ""}">${esc(l.note)}</small>` : ""}
+      </span>
+      <span class="bill-amt"><b>${l.remaining > 0 ? fmtMoney(l.remaining) : "—"}</b>${l.remaining > 0 ? `<small>צפוי</small>` : ""}</span>
+    </div>`;
+  const c = r.cash;
+  const num = (id, v, ph = "") => `<input class="field small" id="${id}" type="text" inputmode="decimal" placeholder="${ph}" value="${v != null ? v : ""}">`;
+  screen(`
+    ${topbar("כמה נשאר לבזבז")}
+    <article class="panel budget-hero${r.warn ? " warn" : ""}">
+      <small>${ddmm(r.P.start)} – ${ddmm(r.P.end)} · עוד ${r.daysLeft} ימים · חיוב ב-${ddmm(r.P.charge)}</small>
+      ${b.limit != null ? `
+      <b class="big-num">${fmtMoney(r.left)}</b>
+      ${r.over ? `<span class="pill warn">חריגה של ${fmtMoney(-r.left)}</span>` : r.warn ? `<span class="pill warn">פחות מ-${fmtMoney(b.alertAt)}, מתקרב להגבלה</span>` : ""}
+      <span class="budget-bar" aria-hidden="true"><i style="width:${pctUsed}%"></i></span>
+      <div class="calc">
+        <div><span>הגבלה לחודש</span><b>${fmtMoney(b.limit)}</b></div>
+        <div><span>ירד עד כה (עסקאות)</span><b>− ${fmtMoney(r.spentSoFar)}</b></div>
+        <div><span>צפוי לרדת עד סוף החודש</span><b>− ${fmtMoney(r.expected)}</b></div>
+        <div class="tot"><span>נשאר לבזבז</span><b>${fmtMoney(r.left)}</b></div>
+      </div>` : `<p>עוד לא הוגדרה הגבלה. הזן סכום בהגדרות למטה.</p>`}
+    </article>
+    <p class="footnote">העסקאות מעודכנות עד ${r.latestTx ? fullDate(r.latestTx) : "—"} (הייבוא האחרון). מה שקרה אחרי זה עוד לא נספר.</p>
+
+    <div class="section-label">צפוי לרדת · תשלומים קבועים</div>
+    <div class="group">${r.lines.map(lineRow).join("") || `<div class="row"><span class="val">אין</span></div>`}</div>
+    ${r.later.length ? `<p class="footnote">לא צפויים החודש: ${r.later.map(x => `${esc(x.label)} (צפוי מ-${ddmm(x.next)})`).join(", ")}.</p>` : ""}
+
+    <div class="section-label">סיגריות</div>
+    <div class="group">
+      <div class="row">
+        <label class="check-inline"><input type="checkbox" id="cigOn" ${b.cig.on ? "checked" : ""}> לכלול בחישוב</label>
+      </div>
+      ${r.cigLine ? `
+      <div class="row">
+        <span class="bill-main"><b>קניתי החודש</b><small>${r.cigLine.bought} מתוך ${r.cigLine.target} · לפי התאריך בערך ${r.cigLine.pace}</small></span>
+        <span class="stepper">
+          <button type="button" class="icon-btn" id="cigMinus" aria-label="פחות קופסה">−</button>
+          <b class="mid-num" aria-live="polite">${r.cigLine.bought}</b>
+          <button type="button" class="icon-btn" id="cigPlus" aria-label="עוד קופסה">+</button>
+        </span>
+      </div>
+      <div class="row"><span class="bill-main"><b>צפוי לרדת</b><small class="est">${esc(r.cigLine.note)}</small></span>
+        <span class="bill-amt"><b>${r.cigLine.remaining ? fmtMoney(r.cigLine.remaining) : "—"}</b></span></div>` : ""}
+    </div>
+    <p class="footnote">קופסאות שכבר קנית נספרות דרך העסקאות. כאן נספרות רק הקופסאות שעוד צפויות, לפי ${fmtMoney(b.cig.price)} לקופסה.</p>
+
+    <div class="section-label">פריטים נוספים</div>
+    <div class="group">${r.items.map(lineRow).join("") || `<div class="row"><span class="val">אין</span></div>`}</div>
+    <button class="btn secondary" id="addItem" type="button">+ הוספת פריט</button>
+
+    ${c ? `
+    <div class="section-label">בחשבון</div>
+    <div class="group calc-group">
+      <div class="row"><span>יתרה בעו"ש${c.bankDate ? ` (${fullDate(c.bankDate)})` : ""}</span><b>${fmtMoney(c.bank)}</b></div>
+      ${c.salary ? `<div class="row"><span>משכורת שעוד תיכנס</span><b>+ ${fmtMoney(c.salary)}</b></div>` : !c.salaryKnown ? `<div class="row"><span class="val">משכורת לא הוגדרה (בהגדרות למטה)</span></div>` : ""}
+      ${c.cardEarlier ? `<div class="row"><span>חיוב כאל קודם שעוד לא ירד</span><b>− ${fmtMoney(c.cardEarlier)}</b></div>` : ""}
+      <div class="row"><span>כרטיס החודש (יורד ב-${ddmm(r.P.charge)})</span><b>− ${fmtMoney(c.cardNow)}</b></div>
+      <div class="row"><span>עוד צפוי לרדת</span><b>− ${fmtMoney(c.expected)}</b></div>
+      <div class="row tot"><span>יתרה צפויה אחרי ${ddmm(r.P.charge)}</span><b class="${c.after < 0 ? "neg" : ""}">${fmtMoney(c.after)}</b></div>
+    </div>` : ""}
+
+    <div class="section-label">הגדרות</div>
+    <div class="group">
+      <div class="row"><label for="bLimit">הגבלה לחודש</label>${num("bLimit", b.limit, "למשל 12000")}</div>
+      <div class="row"><label for="bAlert">להתריע כשנשאר פחות מ-</label>${num("bAlert", b.alertAt)}</div>
+      <div class="row"><label for="bSal">משכורת נטו</label>${num("bSal", fin().salary ? fin().salary.amount : null)}</div>
+      <div class="row"><label for="bCigP">מחיר קופסה</label>${num("bCigP", b.cig.price)}</div>
+      <div class="row"><label for="bCigT">קופסאות לחודש</label>${num("bCigT", b.cig.target)}</div>
+    </div>
+    <button class="btn" id="saveBudget" type="button">שמירה</button>
+    <p class="footnote">"משוער" ו"עוד לא ירד" = סכום שנכלל בחישוב אבל עוד לא הופיע בעסקאות. כשהחיוב האמיתי מגיע הוא מחליף את ההערכה, ולא נספר פעמיים.</p>`);
+  document.getElementById("back").addEventListener("click", renderHome);
+  const save = async () => { await saveData(); renderBudget(); };
+  document.querySelectorAll("[data-inc]").forEach(cb => cb.addEventListener("change", async () => {
+    const [kind, key] = cb.dataset.inc.split("|");
+    if (kind === "item") { const it = b.items.find(x => x.id === key); if (it) it.include = cb.checked; }
+    else b.incl[key] = cb.checked;
+    await save();
+  }));
+  document.querySelectorAll("[data-item]").forEach(el => el.addEventListener("click", () => renderBudgetItem(el.dataset.item)));
+  const cigOn = document.getElementById("cigOn"); cigOn.addEventListener("change", async () => { b.cig.on = cigOn.checked; await save(); });
+  const step = async d => { const k = r.P.start; b.cig.bought[k] = Math.max(0, (b.cig.bought[k] || 0) + d); await save(); };
+  const mi = document.getElementById("cigMinus"), pl = document.getElementById("cigPlus");
+  if (mi) mi.addEventListener("click", () => step(-1));
+  if (pl) pl.addEventListener("click", () => step(1));
+  document.getElementById("addItem").addEventListener("click", () => renderBudgetItem(null));
+  document.getElementById("saveBudget").addEventListener("click", async () => {
+    const val = id => { const v = document.getElementById(id).value.trim(); return v === "" ? null : parseNum(v); };
+    const lim = val("bLimit"), al = val("bAlert"), sal = val("bSal"), cp = val("bCigP"), ct = val("bCigT");
+    if ([lim, al, sal, cp, ct].some(v => v != null && !(isFinite(v) && v >= 0))) { toast("יש ערך לא תקין"); return; }
+    b.limit = lim; b.alertAt = al != null ? al : 1500;
+    if (cp != null) b.cig.price = cp; if (ct != null) b.cig.target = Math.round(ct);
+    const f = data.finance = data.finance || {};
+    f.salary = sal == null ? null : { amount: sal, day: f.salary && f.salary.day ? f.salary.day : 9 };
+    await saveData(); toast("נשמר"); renderBudget();
+  });
+}
+const cycleLabelShort = start => { const c = addMonths(start, 1); return `${ddmm(start)}–${ddmm(addDays(c, -1))}`; };
+
+function renderBudgetItem(id) {
+  const b = budgetCfg(), P = budgetPeriod();
+  const it = id ? b.items.find(x => x.id === id) : null;
+  const opts = cats().filter(c => !FIXED_CATS.includes(c.id)).flatMap(c => [[c.id, `${c.short} (הכול)`], ...c.subs.map(([sid, l]) => [`${c.id}/${sid}`, `${c.short} · ${l}`])]);
+  screen(`
+    ${topbar(it ? "עריכת פריט" : "פריט חדש")}
+    <div class="group">
+      <div class="row"><label for="iName">שם</label><input class="field small" style="direction:rtl;text-align:right" id="iName" type="text" value="${it ? esc(it.name) : ""}" placeholder="למשל מתנה"></div>
+      <div class="row"><label for="iAmt">סכום צפוי</label><input class="field small" id="iAmt" type="text" inputmode="decimal" value="${it ? it.amount : ""}"></div>
+      <div class="row"><label for="iCat">לקשר לקטגוריה</label>
+        <select class="sel" id="iCat"><option value="">בלי (אעדכן ידנית)</option>${opts.map(([k, l]) => `<option value="${k}" ${it && it.cat === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></div>
+      <div class="row" id="paidRow"><label for="iPaid">כבר שולם החודש</label><input class="field small" id="iPaid" type="text" inputmode="decimal" placeholder="0" value="${it && it.paid && it.paid[P.start] ? it.paid[P.start] : ""}"></div>
+      <div class="row"><label class="check-inline"><input type="checkbox" id="iRec" ${it && it.recurring ? "checked" : ""}> חוזר כל חודש</label></div>
+      <div class="row"><label class="check-inline"><input type="checkbox" id="iInc" ${!it || it.include !== false ? "checked" : ""}> לכלול בחישוב</label></div>
+    </div>
+    <p class="footnote">מקושר לקטגוריה: מה שירד בעסקאות של הקטגוריה החודש מתקזז אוטומטית מהסכום. בלי קישור: מעדכנים ידנית כמה כבר שולם (מלא או חלקי). רק היתרה נספרת כ"צפוי".</p>
+    <button class="btn" id="iSave" type="button">שמירה</button>
+    ${it ? `<div class="group"><div class="row"><button class="btn link danger-link" id="iDel" type="button">מחיקת הפריט</button></div></div>` : ""}`);
+  document.getElementById("back").addEventListener("click", renderBudget);
+  const cat = document.getElementById("iCat"), paidRow = document.getElementById("paidRow");
+  const sync = () => { paidRow.hidden = !!cat.value; }; sync(); cat.addEventListener("change", sync);
+  document.getElementById("iSave").addEventListener("click", async () => {
+    const name = document.getElementById("iName").value.trim();
+    const amt = parseNum(document.getElementById("iAmt").value);
+    const pv = document.getElementById("iPaid").value.trim(), paid = pv === "" ? 0 : parseNum(pv);
+    if (!name || !isFinite(amt) || amt <= 0 || !isFinite(paid) || paid < 0) { toast("צריך שם וסכום תקין"); return; }
+    const x = it || { id: uid(), paid: {} };
+    Object.assign(x, { name, amount: round2(amt), cat: cat.value || null, recurring: document.getElementById("iRec").checked,
+      include: document.getElementById("iInc").checked, period: P.start });
+    x.paid = x.paid || {}; x.paid[P.start] = cat.value ? 0 : paid;
+    if (!it) b.items.push(x);
+    await saveData(); toast("נשמר"); renderBudget();
+  });
+  const del = document.getElementById("iDel");
+  if (del) del.addEventListener("click", () => armed(del, async () => { b.items = b.items.filter(x => x !== it); await saveData(); toast("נמחק"); renderBudget(); }));
+}
+
+function showBudgetAlert() {
+  const b = budgetCfg();
+  if (b.limit == null || b.alertDay === todayISO()) return;
+  const r = budgetCalc(); if (!r.warn) return;
+  b.alertDay = todayISO(); saveData();
+  redAlert({ title: r.over ? "חריגה מהתקציב החודשי" : "מתקרב להגבלת ההוצאות",
+    intro: `חודש ${ddmm(r.P.start)} – ${ddmm(r.P.end)}, עוד ${r.daysLeft} ימים:`,
+    items: [["הגבלה", fmtMoney(b.limit)], ["ירד + צפוי", fmtMoney(r.used)], [r.over ? "חריגה" : "נשאר לבזבז", fmtMoney(Math.abs(r.left))]],
+    note: `ההתראה מופיעה כשנשאר פחות מ-${fmtMoney(b.alertAt)}. אפשר לשנות במסך "כמה נשאר לבזבז".` });
 }
 
 /* ========= עסקאות: חיפוש וסינון ========= */
