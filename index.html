@@ -540,7 +540,7 @@ button.panel.dash-card { flex-direction: column; align-items: stretch; gap: 10px
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "6.4.1";
+const APP_VERSION = "6.5.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -800,7 +800,8 @@ const ALERT_BILLS = ["home_fixed/arnona", "home_fixed/water", "home_fixed/electr
 function overdueBills() {
   if (!data || !data.tx.length) return [];
   const cutoff = addDays(addMonths(todayISO(), -2), -15);           // חודשיים וחצי אחורה
-  return ALERT_BILLS.filter(validKey).map(key => ({ key, label: (subOf(key) || [, key])[1], last: billInfo(key).lastDate }))
+  return ALERT_BILLS.filter(validKey).map(key => { const a = billInfo(key).lastDate, m = markLatest(key);
+      return { key, label: (subOf(key) || [, key])[1], last: m && (!a || m > a) ? m : a }; })
     .filter(b => !b.last || b.last < cutoff);
 }
 /* חלון התראה אדום שחוסם את המסך עד לחיצה על כפתור */
@@ -903,8 +904,20 @@ function bindReceipts(key, rerender) {
   })));
 }
 
+/* סימון ידני "כבר ירד" לשורה משוערת בחודש תקציב. לא יוצר עסקה: רק מוריד מהצפוי.
+   marks[key][periodStart] = { all: true } או { amt } , date = מתי סומן */
+const getMark = (key, start) => { const m = data.budget && data.budget.marks && data.budget.marks[key]; return m ? m[start] || null : null; };
+function setMark(key, start, mark) {
+  const b = budgetCfg(); b.marks = b.marks || {};
+  if (!mark) { if (b.marks[key]) delete b.marks[key][start]; return; }
+  (b.marks[key] = b.marks[key] || {})[start] = Object.assign({ date: todayISO() }, mark);
+}
+/* התאריך האחרון שבו חשבון סומן ידנית כשולם במלואו */
+const markLatest = key => { const m = data.budget && data.budget.marks && data.budget.marks[key]; if (!m) return null;
+  return Object.values(m).filter(x => x.all).reduce((a, x) => !a || x.date > a ? x.date : a, null); };
+
 const RENT = "home_fixed/rent";
-const rentPaidIn = cd => txInCycle(cd).some(t => t.category === RENT && spent(t) > 0);
+const rentPaidIn = cd => txInCycle(cd).some(t => t.category === RENT && spent(t) > 0) || !!(getMark(RENT, addMonths(cd, -1)) || {}).all;
 const rentAmount = () => validKey(RENT) ? billInfo(RENT).perPayment : null;
 /* האם יש נתוני עו"ש שמכסים את כל המחזור (כדי לא להתריע על חודש שעוד לא יובא מהבנק) */
 const bankCovers = cd => { const w = cycleWindow(cd); return data.tx.some(t => t.source === "bank" && t.date >= w.to); };
@@ -1504,7 +1517,10 @@ const isTransferLike = t => t.type === "cash" || /^bit\b|העברה|paybox|מש�
 /* משיכת צ'ק מהעו"ש = שכר דירה, תמיד (כל הכתיבים: שיק, צ'ק, צ׳ק, צק, שקים) */
 const CHEQUE = /שיק|שקים|צ['׳]?ק|cheque/i;
 const isCheque = t => t.source === "bank" && t.kind === "expense" && CHEQUE.test(t.merchant || "");
+/* אוכל וחול לחתולים: שדה אחד. זנזיבר = החיוב עליו */
+const ZANZIBAR = /זנזיבר|zanzibar/i;
 function classify(t) {
+  if (t.source !== "bank" && ZANZIBAR.test(t.merchant || "") && data.catFoodKey && validKey(data.catFoodKey)) return { cat: data.catFoodKey, sure: true };
   if (isCheque(t) && validKey("home_fixed/rent")) {
     // ודאי כשהסכום שווה לשכר הדירה שהוזן ידנית; בלי סכום ידני — כל צ'ק נחשב ודאי
     const rent = billCfg("home_fixed/rent").manual;
@@ -1786,6 +1802,32 @@ async function loadData() {
     data.tx.forEach(t => { if (isCheque(t) && t.catSource === "user" && t.category !== "home_fixed/rent") { t.catSource = null; } });
     data.v = 10; reclassifyAll(); await saveData();
   }
+  if (data.v < 11) {                              // 6.5: אוכל וחול לחתולים בשדה אחד
+    if (!data.cats) data.cats = JSON.parse(JSON.stringify(DEFAULT_CATS));
+    const found = [];
+    for (const id of FIXED_CATS) { const c = cats().find(x => x.id === id); if (!c) continue;
+      for (const [sid, label] of c.subs) if (/חתול/.test(label) && /אוכל|חול|מזון/.test(label)) found.push([c, sid]); }
+    let key;
+    if (found.length) {
+      const [tc, tsid] = found[0]; key = `${tc.id}/${tsid}`;
+      tc.subs.find(x => x[0] === tsid)[1] = "אוכל וחול לחתולים";
+      const tcfg = data.bills[billStoreKey(key)] = data.bills[billStoreKey(key)] || {};
+      for (const [c, sid] of found.slice(1)) {
+        const k = `${c.id}/${sid}`, cfg = data.bills[billStoreKey(k)] || {};
+        for (const f of ["manual", "min", "max", "avg"]) if (cfg[f] != null) tcfg[f] = round2((tcfg[f] || 0) + cfg[f]);
+        data.tx.forEach(t => { if (t.category === k) t.category = key; });
+        c.subs = c.subs.filter(x => x[0] !== sid); delete data.bills[billStoreKey(k)];
+        if (data.budget && data.budget.incl) delete data.budget.incl[k];
+      }
+    } else {
+      const hv = cats().find(x => x.id === "home_var") || cats().find(x => FIXED_CATS.includes(x.id));
+      if (hv) { const sid = newId("s"); hv.subs.push([sid, "אוכל וחול לחתולים"]); key = `${hv.id}/${sid}`; data.bills[billStoreKey(key)] = { freq: 1, manual: null }; }
+    }
+    data.catFoodKey = key || null;
+    data.tx.forEach(t => { if (t.source !== "bank" && ZANZIBAR.test(t.merchant || "") && t.catSource === "user") t.catSource = null; });
+    for (const k of Object.keys(data.rules.merchant)) if (ZANZIBAR.test(k)) delete data.rules.merchant[k];
+    data.v = 11; reclassifyAll(); await saveData();
+  }
 }
 async function saveData() { await kvSet("data", await encryptJSON(data)); }
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : b64(rand(12)));
@@ -2005,7 +2047,9 @@ function budgetCalc(P = budgetPeriod()) {
   const lines = [], later = [];
   // תשלומים קבועים
   for (const c of FIXED_CATS.map(id => cats().find(x => x.id === id)).filter(Boolean)) for (const [sid, label] of c.subs) {
-    const key = `${c.id}/${sid}`, info = billInfo(key), freq = info.cfg.freq;
+    const key = `${c.id}/${sid}`;
+    if (budgetCfg().cig.on && /סיגר/.test(label)) continue;               // סיגריות מחושבות בנפרד, לפי קופסה ליום
+    const info = billInfo(key), freq = info.cfg.freq;
     const paid = paidIn(txs, key);
     const amt = info.range ? (info.monthly != null ? round2(info.monthly * freq) : null) : info.perPayment;
     if (amt == null && !paid) continue;                                   // אין סכום ואין תשלום: אין מה להעריך
@@ -2017,7 +2061,8 @@ function budgetCalc(P = budgetPeriod()) {
     }
     if (!due) continue;                                                   // דו-חודשי שעוד אין לו היסטוריה
     // חשבון שכבר ירד החודש (או מגיע פעם בכמה חודשים) = החיוב האמיתי בלבד. משתנה חודשי (סופר) = הממוצע פחות מה שכבר ירד
-    const remaining = paid > 0 && (freq > 1 || !info.range) ? 0 : Math.max(0, round2((amt || 0) - paid));
+    // דו-חודשי שהגיע = רק החיוב האמיתי. קבוע חודשי ששולם (80% ומעלה) = נגמר. אחרת (סופר, אוכל לחתולים, תשלום חלקי) = הצפוי פחות מה שירד
+    const remaining = paid > 0 && (freq > 1 || (!info.range && paid >= (amt || 0) * 0.8)) ? 0 : Math.max(0, round2((amt || 0) - paid));
     const stale = key !== RENT && info.lastDate && info.lastDate < addMonths(P.start, -(freq + 1));
     const incl = key === RENT ? true : key in b.incl ? b.incl[key] : !stale;   // שכר דירה תמיד נספר
     const estimated = info.range || (freq > 1 && !paid);
@@ -2042,19 +2087,28 @@ function budgetCalc(P = budgetPeriod()) {
       note: remaining <= 0 ? `שולם ${fmtMoney(paid)} ✓` : paid > 0 ? `שולמו ${fmtMoney(paid)} מתוך ${fmtMoney(it.amount)}` : "עוד לא שולם" };
   });
   const all = [...lines, ...(cigLine ? [cigLine] : []), ...items];
+  for (const l of all) {                                                   // סימון ידני "כבר ירד"
+    l.base = l.remaining; l.mark = getMark(l.key, P.start); l.off = 0;
+    if (!l.mark) continue;
+    // ההפרש עובר מ"צפוי" ל"שולם (סימון ידני)". כשהעסקה האמיתית תגיע, הצפוי יתאפס וגם ההפרש, כך שלא נספר פעמיים
+    const off = l.mark.all ? l.remaining : Math.min(l.remaining, l.mark.amt || 0);
+    l.off = round2(off); l.remaining = round2(l.remaining - off); l.pending = l.remaining > 0;
+    l.note = l.mark.all ? `סומן ידנית: ירד ✓` : `סומן ידנית: ירדו ${fmtMoney(l.mark.amt)} · נשאר ${fmtMoney(l.remaining)}`;
+  }
   const expected = round2(all.filter(l => l.incl).reduce((a, l) => a + l.remaining, 0));
   const latestTx = data.tx.filter(t => t.source === "bank" || t.statementId).reduce((a, t) => t.date > a ? t.date : a, "");
   // בפועל: מה שבעסקאות + שכר דירה שעוד לא נמשך. משוער: מה שבעסקאות + כל מה שעוד צפוי לרדת
   const rentLine = lines.find(l => l.key === RENT);
   const rentPend = rentLine ? rentLine.remaining : 0;
-  const actual = round2(spentSoFar + rentPend), est = round2(spentSoFar + expected);
+  const marked = round2(all.filter(l => l.incl).reduce((a, l) => a + (l.off || 0), 0));   // סומן ידנית כשולם, בלי עסקה
+  const actual = round2(spentSoFar + marked + rentPend), est = round2(spentSoFar + marked + expected);
   const cash = budgetCash(P);
-  const actualLeft = cash ? round2(cash.base - rentPend) : null, estLeft = cash ? round2(cash.base - expected) : null;
+  const actualLeft = cash ? round2(cash.base - marked - rentPend) : null, estLeft = cash ? round2(cash.base - marked - expected) : null;
   // חיסכון: נקודת האפס = משכורת נטו ממוצעת
   const S = fin().salary && fin().salary.amount ? Number(fin().salary.amount) : null;
   const saveActual = S != null ? round2(S - actual) : null, saveEst = S != null ? round2(S - est) : null;
   const goalLeft = S != null && b.goal != null ? round2(S - est - b.goal) : null;
-  return { P, b, txs, spentSoFar, lines, later, cigLine, items, expected, latestTx, rentPend, actual, est, cash, actualLeft, estLeft,
+  return { P, b, txs, spentSoFar, lines, later, cigLine, items, expected, latestTx, rentPend, marked, actual, est, cash, actualLeft, estLeft,
     S, saveActual, saveEst, goalLeft, warn: goalLeft != null && goalLeft < b.alertAt, over: goalLeft != null && goalLeft < 0,
     daysLeft: Math.max(0, dayDiff(todayISO(), P.end) + 1) };
 }
@@ -2127,13 +2181,14 @@ function renderActual() {
       <div class="hero-rows">
         <div><span>עסקאות בכרטיס</span><b>${fmtMoney(cardOut)}</b></div>
         <div><span>הוצאות מהעו"ש</span><b>${fmtMoney(bankOut)}</b></div>
+        ${r.marked ? `<div><span>סומן ידנית כשולם</span><b>${fmtMoney(r.marked)}</b></div>` : ""}
         ${r.rentPend ? `<div><span>שכ״ד שעוד לא נמשך</span><b>${fmtMoney(r.rentPend)}</b></div>` : ""}
       </div>
     </article>
     <p class="footnote">רק מה שבעסקאות, בלי הערכות, ועוד שכר הדירה גם אם הצ'ק עוד לא נמשך. העסקאות מעודכנות עד ${r.latestTx ? fullDate(r.latestTx) : "—"}.</p>
     <button class="btn secondary" id="toTx" type="button">לעסקאות של החודש</button>
     <div class="section-label">נשאר לבזבז</div>
-    ${cashBlock(r, r.rentPend, "שכ״ד שעוד לא נמשך", r.actualLeft)}`);
+    ${cashBlock(r, round2(r.marked + r.rentPend), r.marked ? "סומן ידנית + שכ״ד שלא נמשך" : "שכ״ד שעוד לא נמשך", r.actualLeft)}`);
   document.getElementById("back").addEventListener("click", renderHome);
   document.getElementById("toTx").addEventListener("click", () => { txFilter = "all"; txCat = null; txSearch = ""; renderTx(); });
 }
@@ -2161,7 +2216,7 @@ function renderEstimate() {
   const lineRow = l => `
     <div class="row bline${l.incl ? "" : " off"}">
       <input type="checkbox" class="binc" data-inc="${l.kind}|${l.key}" ${l.incl ? "checked" : ""} ${l.key === RENT ? "disabled" : ""} aria-label="לכלול את ${esc(l.label)}">
-      <span class="bill-main" ${l.kind === "item" ? `data-item="${l.key}" role="button" tabindex="0"` : ""}>
+      <span class="bill-main" ${l.kind === "item" ? `data-item="${l.key}"` : `data-mark="${esc(l.key)}"`} role="button" tabindex="0">
         <b>${esc(l.label)}</b>${l.note ? `<small class="${l.pending ? "est" : ""}">${esc(l.note)}</small>` : ""}
       </span>
       <span class="bill-amt"><b>${l.remaining > 0 ? fmtMoney(l.remaining) : "—"}</b>${l.remaining > 0 ? `<small>צפוי</small>` : ""}</span>
@@ -2176,6 +2231,7 @@ function renderEstimate() {
       </div>
       <div class="calc">
         <div><span>ירד בפועל (עסקאות)</span><b>${fmtMoney(r.spentSoFar)}</b></div>
+        ${r.marked ? `<div><span>סומן ידנית כשולם</span><b>+ ${fmtMoney(r.marked)}</b></div>` : ""}
         <div><span>עוד צפוי לרדת</span><b>+ ${fmtMoney(r.expected)}</b></div>
         <div class="tot"><span>חיוב משוער</span><b>${fmtMoney(r.est)}</b></div>
       </div>
@@ -2212,7 +2268,7 @@ function renderEstimate() {
     <button class="btn secondary" id="addItem" type="button">+ הוספת פריט</button>
 
     <div class="section-label">נשאר לבזבז (משוער)</div>
-    ${cashBlock(r, r.expected, "עוד צפוי לרדת", r.estLeft)}`);
+    ${cashBlock(r, round2(r.marked + r.expected), r.marked ? "סומן ידנית + עוד צפוי" : "עוד צפוי לרדת", r.estLeft)}`);
   document.getElementById("back").addEventListener("click", renderHome);
   const save = async () => { await saveData(); renderEstimate(); };
   document.querySelectorAll("[data-inc]").forEach(cb => cb.addEventListener("change", async () => {
@@ -2222,6 +2278,7 @@ function renderEstimate() {
     await save();
   }));
   document.querySelectorAll("[data-item]").forEach(el => el.addEventListener("click", () => renderBudgetItem(el.dataset.item)));
+  document.querySelectorAll("[data-mark]").forEach(el => el.addEventListener("click", () => markSheet(r, el.dataset.mark, renderEstimate)));
   document.getElementById("cigOn").addEventListener("change", async e => { b.cig.on = e.target.checked; await save(); });
   const setStock = async n => { b.cig.stock = Math.max(0, n); b.cig.stockAsOf = todayISO(); await save(); };
   const step = d => setStock((r.cigLine ? r.cigLine.stock : 0) + d);
@@ -2234,18 +2291,45 @@ function renderEstimate() {
 
 /* פירוט מה שעוד צפוי לרדת החודש ולא ירד בפועל */
 function pendingList(r) {
-  const rows = [...r.lines, ...(r.cigLine ? [r.cigLine] : []), ...r.items].filter(l => l.incl && l.remaining > 0)
-    .sort((a, b) => b.remaining - a.remaining);
+  const all = [...r.lines, ...(r.cigLine ? [r.cigLine] : []), ...r.items].filter(l => l.incl);
+  const rows = all.filter(l => l.remaining > 0).sort((a, b) => b.remaining - a.remaining);
+  const marked = all.filter(l => l.mark && l.remaining <= 0);
+  const row = l => `
+      <button class="row pick" type="button" data-mark="${esc(l.key)}">
+        <span class="bill-main"><b>${esc(l.label)}</b>${l.note ? `<small class="est">${esc(l.note)}</small>` : ""}</span>
+        <span class="bill-amt"><b>${l.remaining > 0 ? fmtMoney(l.remaining) : "✓"}</b></span>
+      </button>`;
   return `
     <div class="section-label">עוד צפוי לרדת ולא ירד · ${fmtMoney(r.expected)}</div>
-    <div class="group">${rows.map(l => `
-      <div class="row">
-        <span class="bill-main"><b>${esc(l.label)}</b>${l.note ? `<small class="est">${esc(l.note)}</small>` : ""}</span>
-        <span class="bill-amt"><b>${fmtMoney(l.remaining)}</b></span>
-      </div>`).join("") || `<div class="row"><span class="val">הכול כבר ירד</span></div>`}
+    <div class="group">${rows.map(row).join("") || `<div class="row"><span class="val">הכול כבר ירד</span></div>`}
       ${rows.length ? `<div class="row tot"><span>סה"כ</span><b>${fmtMoney(r.expected)}</b></div>` : ""}
     </div>
+    <p class="footnote">לחיצה על שורה: לסמן שהתשלום כבר ירד, כולו או חלק ממנו. הסימון רק מוריד מהצפוי, ולא מוסיף עסקה.</p>
+    ${marked.length ? `<div class="section-label">סומנו ידנית כשולמו</div><div class="group">${marked.map(row).join("")}</div>` : ""}
     <button class="btn secondary" id="toEst" type="button">לעריכה במסך "משוער"</button>`;
+}
+function markSheet(r, key, rerender) {
+  const l = [...r.lines, ...(r.cigLine ? [r.cigLine] : []), ...r.items].find(x => x.key === key); if (!l) return;
+  openSheet(l.label, `
+    <p class="lead" style="margin:0 0 12px">צפוי לרדת החודש: <b>${fmtMoney(l.base)}</b>${l.mark ? `<br><small>${esc(l.note)}</small>` : ""}</p>
+    <div class="group">
+      <button class="row pick" type="button" id="mkAll"><span>ירד כל הסכום</span><b>${fmtMoney(l.base)}</b></button>
+      <div class="row"><label for="mkAmt">ירד חלק, כמה?</label>
+        <input class="field small" id="mkAmt" type="text" inputmode="decimal" placeholder="0" value="${l.mark && !l.mark.all ? l.mark.amt : ""}"></div>
+    </div>
+    <button class="btn" id="mkSave" type="button">שמירת הסכום החלקי</button>
+    ${l.mark ? `<button class="btn link danger-link" id="mkClear" type="button">ביטול הסימון</button>` : ""}
+    <p class="footnote">כשהחיוב האמיתי יופיע בקובץ מכאל או מדיסקונט, הוא ייספר בעסקאות, והסימון לא יגרום לספירה כפולה.</p>`,
+  (el, close) => {
+    const done = async (mark, msg) => { setMark(key, r.P.start, mark); await saveData(); close(); toast(msg); rerender(); };
+    el.querySelector("#mkAll").addEventListener("click", () => done({ all: true }, "סומן שירד"));
+    el.querySelector("#mkSave").addEventListener("click", () => {
+      const v = parseNum(el.querySelector("#mkAmt").value);
+      if (!(isFinite(v) && v > 0)) { toast("סכום לא תקין"); return; }
+      done(v >= l.base ? { all: true } : { amt: round2(v) }, "עודכן");
+    });
+    const c = el.querySelector("#mkClear"); if (c) c.addEventListener("click", () => done(null, "הסימון בוטל"));
+  });
 }
 /* ========= מסך: יעד חיסכון ========= */
 function renderGoal() {
@@ -2264,7 +2348,7 @@ function renderGoal() {
       <span class="budget-bar" aria-hidden="true"><i style="width:${goalPct}%"></i></span>
       <div class="calc">
         <div><span>משכורת נטו ממוצעת (נקודת האפס)</span><b>${fmtMoney(r.S)}</b></div>
-        <div><span>חיוב בפועל (כולל שכ״ד)</span><b>− ${fmtMoney(r.actual)}</b></div>
+        <div><span>חיוב בפועל (כולל שכ״ד${r.marked ? " וסימונים ידניים" : ""})</span><b>− ${fmtMoney(r.actual)}</b></div>
         <div class="tot"><span>חוסך כרגע</span><b class="${r.saveActual < 0 ? "neg" : ""}">${fmtMoney(r.saveActual)}</b></div>
         <div><span>עוד צפוי לרדת</span><b>− ${fmtMoney(round2(r.est - r.actual))}</b></div>
         <div class="tot"><span>חיסכון משוער</span><b class="${r.saveEst < 0 ? "neg" : ""}">${fmtMoney(r.saveEst)}</b></div>
@@ -2284,6 +2368,7 @@ function renderGoal() {
     <p class="footnote">ההתראה קופצת בכניסה לאפליקציה, לכל היותר פעם ביום, כשהסכום שנשאר לבזבז כדי לעמוד ביעד יורד מתחת לסף.</p>`);
   document.getElementById("back").addEventListener("click", renderHome);
   const te = document.getElementById("toEst"); if (te) te.addEventListener("click", renderEstimate);
+  document.querySelectorAll("[data-mark]").forEach(el => el.addEventListener("click", () => markSheet(r, el.dataset.mark, renderGoal)));
   document.getElementById("gSave").addEventListener("click", async () => {
     const val = id => { const v = document.getElementById(id).value.trim(); return v === "" ? null : parseNum(v); };
     const g = val("gGoal"), s = val("gSal"), a = val("gAlert");
@@ -2345,7 +2430,7 @@ function showBudgetAlert() {
 }
 
 /* ========= עסקאות: חיפוש וסינון ========= */
-const TYPE_FILTERS = [["all", "הכול"], ["bank", "עו\"ש"], ["installments", "תשלומים"], ["standing", "הוראות קבע"], ["review", "לבדיקה"], ["special", "מיוחדות"]];
+const TYPE_FILTERS = [["all", "הכול"], ["bank", "עו\"ש"], ["installments", "תשלומים"], ["standing", "הוראות קבע"], ["review", "לבדיקה"], ["pending", "בקליטה"], ["special", "מיוחדות"]];
 function txMatches(t) {
   const typeOk =
     txFilter === "all" ? true :
@@ -2353,6 +2438,7 @@ function txMatches(t) {
     txFilter === "installments" ? !!t.installment :
     txFilter === "standing" ? t.type === "standing" :
     txFilter === "review" ? inQueue(t) :
+    txFilter === "pending" ? !!t.pending :
     (t.immediate || t.pending || t.type === "refund" || t.type === "credit" || t.currency !== "ILS");
   if (!typeOk) return false;
   if (txCat) {
@@ -2875,6 +2961,8 @@ function renderFixed() {
 /* שורת "שולם לאחרונה": תאריך התשלום האחרון שזוהה וסכומו, או הודעה שעוד לא נמצא */
 const fullDate = iso => new Date(iso + "T12:00:00").toLocaleDateString("he-IL", { day: "numeric", month: "numeric", year: "2-digit" });
 function lastPaidLine(b) {
+  const mk = markLatest(b.key);
+  if (mk && (!b.lastDate || mk > b.lastDate)) return `<small class="lastpaid">סומן ידנית כשולם ${fullDate(mk)}</small>`;
   if (!b.lastDate) return `<small class="lastpaid none">עוד לא נמצא תשלום</small>`;
   const days = Math.round((new Date(todayISO()) - new Date(b.lastDate)) / 864e5);
   const ago = days <= 0 ? "היום" : days === 1 ? "אתמול" : days < 60 ? `לפני ${days} ימים` : `לפני ${Math.round(days / 30)} חודשים`;
