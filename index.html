@@ -540,7 +540,7 @@ button.panel.dash-card { flex-direction: column; align-items: stretch; gap: 10px
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "6.4.0";
+const APP_VERSION = "6.4.1";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -2232,6 +2232,21 @@ function renderEstimate() {
   on("addItem", () => renderBudgetItem(null));
 }
 
+/* פירוט מה שעוד צפוי לרדת החודש ולא ירד בפועל */
+function pendingList(r) {
+  const rows = [...r.lines, ...(r.cigLine ? [r.cigLine] : []), ...r.items].filter(l => l.incl && l.remaining > 0)
+    .sort((a, b) => b.remaining - a.remaining);
+  return `
+    <div class="section-label">עוד צפוי לרדת ולא ירד · ${fmtMoney(r.expected)}</div>
+    <div class="group">${rows.map(l => `
+      <div class="row">
+        <span class="bill-main"><b>${esc(l.label)}</b>${l.note ? `<small class="est">${esc(l.note)}</small>` : ""}</span>
+        <span class="bill-amt"><b>${fmtMoney(l.remaining)}</b></span>
+      </div>`).join("") || `<div class="row"><span class="val">הכול כבר ירד</span></div>`}
+      ${rows.length ? `<div class="row tot"><span>סה"כ</span><b>${fmtMoney(r.expected)}</b></div>` : ""}
+    </div>
+    <button class="btn secondary" id="toEst" type="button">לעריכה במסך "משוער"</button>`;
+}
 /* ========= מסך: יעד חיסכון ========= */
 function renderGoal() {
   const r = budgetCalc(), b = r.b;
@@ -2257,7 +2272,7 @@ function renderGoal() {
         <div class="tot"><span>נשאר לבזבז</span><b class="${r.goalLeft < 0 ? "neg" : ""}">${fmtMoney(r.goalLeft)}</b></div>
       </div>
     </article>
-    <p class="footnote">"עוד צפוי לרדת" מפורט במסך "משוער": חשבונות, סופר, סיגריות ופריטים.</p>` : `
+    ${pendingList(r)}` : `
     <p class="lead" style="max-width:none">מזינים משכורת נטו ממוצעת ויעד חיסכון לחודש. נקודת האפס היא המשכורת: ממנה יורדים שכר הדירה, מה שבעסקאות ומה שעוד צפוי.</p>`}
     <div class="section-label">הגדרות</div>
     <div class="group">
@@ -2268,6 +2283,7 @@ function renderGoal() {
     <button class="btn" id="gSave" type="button">שמירה</button>
     <p class="footnote">ההתראה קופצת בכניסה לאפליקציה, לכל היותר פעם ביום, כשהסכום שנשאר לבזבז כדי לעמוד ביעד יורד מתחת לסף.</p>`);
   document.getElementById("back").addEventListener("click", renderHome);
+  const te = document.getElementById("toEst"); if (te) te.addEventListener("click", renderEstimate);
   document.getElementById("gSave").addEventListener("click", async () => {
     const val = id => { const v = document.getElementById(id).value.trim(); return v === "" ? null : parseNum(v); };
     const g = val("gGoal"), s = val("gSal"), a = val("gAlert");
