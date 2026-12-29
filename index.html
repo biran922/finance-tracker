@@ -118,6 +118,13 @@ button:focus-visible, select:focus-visible { outline: 3px solid var(--accent); o
 .stack { display: flex; flex-direction: column; gap: 12px; }
 
 /* הגדרות */
+.mstrip { display: flex; gap: 8px; overflow-x: auto; padding: 2px; scrollbar-width: none; }
+.mstrip::-webkit-scrollbar { display: none; }
+.mstrip button { flex: 1 0 74px; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; border-radius: 14px; background: var(--surface); color: var(--ink); cursor: pointer; }
+.mstrip small { font-size: 13px; color: var(--muted); }
+.mstrip b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.mstrip button[aria-pressed="true"] { background: var(--accent); color: var(--surface); }
+.mstrip button[aria-pressed="true"] small { color: inherit; }
 .section-label { font-size: 13px; font-weight: 700; color: var(--muted); letter-spacing: .02em; margin: 8px 4px -4px; }
 .group { background: var(--surface); border-radius: 18px; box-shadow: 0 0 0 1px var(--line) inset; overflow: hidden; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-top: 1px solid var(--line); }
@@ -493,7 +500,8 @@ button.panel.dash-card { flex-direction: column; align-items: stretch; gap: 10px
 .month-line small { font-family: var(--font-body); font-size: 13px; font-weight: 400; color: var(--muted); }
 .muted-s { font-family: var(--font-body); font-size: 13px; font-weight: 400; color: var(--muted); }
 .warn-t { color: var(--danger); font-weight: 700; }
-.budget-hero .duo div { gap: 2px; }
+.budget-hero .duo div { gap: 2px; min-width: 0; }
+.budget-hero .duo .big-num { font-size: clamp(18px, 5.9vw, 26px); white-space: nowrap; }
 .hero-rent { font-size: 14px; opacity: .85; margin-top: -2px; }
 .alert-wrap { position: fixed; inset: 0; z-index: 90; background: rgba(60,6,6,.72); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .alert-card { width: 100%; max-width: 420px; background: #b3261e; color: #fff; border-radius: 24px; padding: 26px 22px 20px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.45); }
@@ -540,7 +548,7 @@ button.panel.dash-card { flex-direction: column; align-items: stretch; gap: 10px
 /* ============================================================
    מעקב הוצאות — אפליקציית ווב אישית. כל הנתונים במכשיר בלבד, מוצפנים.
    ============================================================ */
-const APP_VERSION = "6.5.0";
+const APP_VERSION = "6.6.0";
 
 /* ========= אחסון (במכשיר בלבד) =========
    ראשי: IndexedDB. גיבוי: localStorage (אם IndexedDB חסום בדפדפן).
@@ -2035,14 +2043,89 @@ function inPeriod(t, P) {
   const st = data.statements.find(s => s.id === t.statementId);
   return !!st && Math.abs(dayDiff(st.chargeDate, P.charge)) <= 5;
 }
-const budgetAmt = t => t.source !== "bank" && t.pending ? ((!t.currency || t.currency === "ILS") ? Math.max(0, Math.abs(t.amount || 0)) : 0) : spent(t);
+/* עסקה בקליטה: הסכום המשוער. אם היא בתשלומים, רק התשלום של החודש ולא כל העסקה */
+const budgetAmt = t => t.source !== "bank" && t.pending
+  ? ((!t.currency || t.currency === "ILS") ? round2(Math.abs(t.amount || 0) / (t.installment && t.installment.of > 1 ? t.installment.of : 1)) : 0) : spent(t);
 const periodTx = P => data.tx.filter(t => inPeriod(t, P));
 const paidIn = (txs, key) => round2(txs.filter(t => t.category === key || (t.category && !key.includes("/") && t.category.split("/")[0] === key))
   .reduce((a, t) => a + budgetAmt(t), 0));
 
+/* ---- תשלומים בתחזית ----
+   תשלום ראשון = החשבון של אותו חודש: מסמן אותו כשולם, והתשלומים הבאים נכנסים למשוער של החודשים הבאים.
+   תשלום 2 ומעלה = שייך לחשבון קודם: נספר בהוצאות החודש אבל לא סוגר את החשבון הנוכחי. */
+const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7));
+const laterInst = t => t.source !== "bank" && !!t.installment && t.installment.of > 1 && t.installment.n > 1;
+/* תחילת חודש התקציב שבו התנועה יורדת (כרטיס: לפי מועד החיוב) */
+function txStart(t) {
+  if (t.source === "bank") return budgetPeriod(t.date).start;
+  const st = data.statements.find(s => s.id === t.statementId);
+  return budgetPeriod(st ? addDays(st.chargeDate, -5) : t.date).start;
+}
+/* החשבון האחרון של חשבון רב-חודשי: באיזה חודש ירד (התשלום הראשון שלו) ובכמה תשלומים */
+function lastBill(info) {
+  let best = null;
+  for (const t of info.pays) {
+    const inst = t.source !== "bank" && t.installment && t.installment.of > 1 ? t.installment : null;
+    const start = addMonths(txStart(t), inst ? -(Math.max(1, inst.n) - 1) : 0);
+    if (!best || start >= best.start) best = { start, of: inst ? inst.of : 1 };
+  }
+  return best;
+}
+/* חשבונות צפויים (שעוד לא הופיעו בעסקאות) מהחודש הנוכחי ועד P, כולל חשבון שסומן ידנית כשולם */
+function plannedBills(key, freq, last, P, cur) {
+  const out = [];
+  if (!last) return out;
+  let next = addMonths(last.start, freq);
+  const marks = (data.budget && data.budget.marks && data.budget.marks[key]) || {};
+  const mk = Object.keys(marks).filter(k => marks[k] && marks[k].all && k >= next && k < cur.start).sort().pop();
+  if (mk) { out.push(mk); next = addMonths(mk, freq); }
+  if (next < cur.start) next = cur.start;                                   // מאחר: צפוי עכשיו
+  for (; next <= P.start; next = addMonths(next, freq)) out.push(next);
+  return out;
+}
+/* תשלומים של עסקאות שכבר נעשו: מה ירד בחודש P ומה עוד צפוי לרדת בו */
+function instLines(P) {
+  const groups = new Map(), today = todayISO();
+  for (const t of data.tx) {
+    if (t.source === "bank" || !t.installment || t.installment.of < 2 || t.installment.n < 1 || !(t.amount > 0) || (t.charge != null && t.charge < 0)) continue;
+    // חשבון חודשי (בר מים) וסופר: כל תשלום הוא החיוב של אותו חודש, והוא כבר בשורה של החשבון
+    if (t.category && FIXED_CATS.includes(t.category.split("/")[0]) && validKey(t.category) && billCfg(t.category).freq === 1) continue;
+    const k = [t.cardId, t.merchant, t.date, t.amount, t.installment.of].join("~").replace(/\|/g, " ");
+    (groups.get(k) || groups.set(k, []).get(k)).push(t);
+  }
+  const cancelled = new Set(data.tx.filter(t => t.source !== "bank" && /ביטול/.test(t.typeRaw || "")).map(t => t.merchant));
+  const out = [];
+  for (const [k, seen] of groups) {
+    const g = seen[0], of = g.installment.of;
+    const bill = isFixedCat(g.category) ? (subOf(g.category) || [])[1] : null;
+    const line = n => ({ kind: "inst", key: "inst:" + k, label: `${bill || g.merchant} · תשלום ${n} מתוך ${of}`, n, of, bill });
+    const now = seen.filter(t => txStart(t) === P.start);
+    if (now.length) {
+      const paid = round2(now.reduce((a, t) => a + budgetAmt(t), 0)), n = now[0].installment.n;
+      if (bill && n === 1) continue;                                        // כבר מופיע בשורה של החשבון
+      out.push({ ...line(n), paid, amt: paid, remaining: 0, incl: true, pending: false, note: `ירד ${fmtMoney(paid)} ✓${bill && n > 1 ? " · שייך לחשבון קודם" : ""}` });
+      continue;
+    }
+    const maxN = Math.max(...seen.map(t => t.installment.n)), latest = seen.filter(t => t.installment.n === maxN);
+    const start = txStart(latest[0]), n = maxN + monthsBetween(start, P.start);
+    if (P.start <= start || n > of || cancelled.has(g.merchant)) continue;
+    // קובץ סופי (יובא אחרי מועד החיוב) של חיוב מאוחר יותר באותו כרטיס, והתשלום לא הופיע בו: הופסק
+    const st = data.statements.find(s => s.id === latest[0].statementId);
+    if (st && data.statements.some(s => s.cardId === st.cardId && s.chargeDate > st.chargeDate && s.chargeDate < today && (!s.importedAt || s.importedAt.slice(0, 10) >= s.chargeDate))) continue;
+    const ils = !g.currency || g.currency === "ILS", copies = latest.length;   // copies: שתי קניות זהות באותו יום
+    const known = seen.length === maxN * copies && seen.every(t => t.charge != null);
+    const amt = known && ils ? round2((g.amount * copies - seen.reduce((a, t) => a + t.charge, 0)) / (of - maxN))
+      : round2(latest.reduce((a, t) => a + (t.charge != null ? t.charge : budgetAmt(t)), 0));
+    if (!(amt > 0)) continue;
+    out.push({ ...line(n), paid: 0, amt, remaining: amt, incl: true, pending: true, note: bill ? "חשבון קודם · עוד לא ירד" : "עוד לא ירד" });
+  }
+  return out;
+}
+
 function budgetCalc(P = budgetPeriod()) {
-  const b = budgetCfg();
+  const b = budgetCfg(), cur = budgetPeriod(), future = P.start > cur.start;
   const txs = periodTx(P);
+  const inst = instLines(P);
   const spentSoFar = round2(txs.reduce((a, t) => a + budgetAmt(t), 0));
   const lines = [], later = [];
   // תשלומים קבועים
@@ -2050,35 +2133,47 @@ function budgetCalc(P = budgetPeriod()) {
     const key = `${c.id}/${sid}`;
     if (budgetCfg().cig.on && /סיגר/.test(label)) continue;               // סיגריות מחושבות בנפרד, לפי קופסה ליום
     const info = billInfo(key), freq = info.cfg.freq;
-    const paid = paidIn(txs, key);
+    const multi = freq > 1, last = multi ? lastBill(info) : null;
+    // בחשבון רב-חודשי, תשלום 2 ומעלה שייך לחשבון קודם ולא סוגר את הנוכחי
+    const paid = paidIn(multi ? txs.filter(t => !laterInst(t)) : txs, key);
     const amt = info.range ? (info.monthly != null ? round2(info.monthly * freq) : null) : info.perPayment;
     if (amt == null && !paid) continue;                                   // אין סכום ואין תשלום: אין מה להעריך
-    let due = freq === 1 || paid > 0;
-    if (!due && info.lastDate) {
-      const dueStart = addMonths(budgetPeriod(info.lastDate).start, freq);
-      due = P.start >= dueStart;
-      if (!due) { later.push({ label, next: dueStart }); continue; }
+    const stale = key !== RENT && info.lastDate && info.lastDate < addMonths(cur.start, -(freq + 1));
+    const incl = key === RENT ? true : key in b.incl ? b.incl[key] : !stale;   // שכר דירה תמיד נספר
+    let parts = 1;
+    if (multi) {
+      parts = last ? last.of : 1;                                         // מניחים שישולם כמו החשבון הקודם
+      const plan = plannedBills(key, freq, last, P, cur), share = amt != null ? round2(amt / parts) : null;
+      for (const s of plan) {                                             // תשלומי המשך של חשבון צפוי
+        const n = monthsBetween(s, P.start) + 1;
+        if (n > 1 && n <= parts && share) inst.push({ kind: "inst", key: `next:${key}:${s}`, label: `${label} · תשלום ${n} מתוך ${parts}`, n, of: parts, bill: label,
+          paid: 0, amt: share, remaining: share, incl, pending: true, note: `משוער · המשך החשבון של ${cycleLabel(addMonths(s, 1))}` });
+      }
+      if (!paid && !plan.includes(P.start)) {
+        if (last) { let nx = addMonths((plan.length ? plan[plan.length - 1] : last.start), freq); if (nx <= P.start) nx = addMonths(P.start, 1); later.push({ label, next: nx }); }
+        continue;                                                         // לא החודש, או שעוד אין היסטוריה
+      }
     }
-    if (!due) continue;                                                   // דו-חודשי שעוד אין לו היסטוריה
+    const expect = multi && amt != null ? round2(amt / parts) : (amt || 0);
     // חשבון שכבר ירד החודש (או מגיע פעם בכמה חודשים) = החיוב האמיתי בלבד. משתנה חודשי (סופר) = הממוצע פחות מה שכבר ירד
     // דו-חודשי שהגיע = רק החיוב האמיתי. קבוע חודשי ששולם (80% ומעלה) = נגמר. אחרת (סופר, אוכל לחתולים, תשלום חלקי) = הצפוי פחות מה שירד
-    const remaining = paid > 0 && (freq > 1 || (!info.range && paid >= (amt || 0) * 0.8)) ? 0 : Math.max(0, round2((amt || 0) - paid));
-    const stale = key !== RENT && info.lastDate && info.lastDate < addMonths(P.start, -(freq + 1));
-    const incl = key === RENT ? true : key in b.incl ? b.incl[key] : !stale;   // שכר דירה תמיד נספר
+    const remaining = paid > 0 && (freq > 1 || (!info.range && paid >= (amt || 0) * 0.8)) ? 0 : Math.max(0, round2(expect - paid));
+    const firstOf = multi && paid ? (txs.find(t => t.category === key && t.installment && t.installment.of > 1 && !laterInst(t)) || {}).installment : null;
     const estimated = info.range || (freq > 1 && !paid);
-    const note = remaining <= 0 ? (paid ? `ירד ${fmtMoney(paid)} ✓` : "")
+    const note = remaining <= 0 ? (paid ? `ירד ${fmtMoney(paid)} ✓${firstOf ? ` · תשלום 1 מתוך ${firstOf.of}` : ""}` : "")
       : paid > 0 ? `בפועל ${fmtMoney(paid)} · משוער עוד ${fmtMoney(remaining)} (ממוצע ${fmtMoney(amt)})`
-      : stale ? "לא שולם מזמן" : freq > 1 ? `משוער · חשבון מלא ל-${freq} חודשים · עוד לא ירד` : estimated ? "משוער · עוד לא ירד" : "עוד לא ירד";
-    lines.push({ kind: "bill", key, label, remaining, paid, amt, incl, note, pending: remaining > 0 });
+      : stale ? "לא שולם מזמן" : parts > 1 ? `משוער · תשלום 1 מתוך ${parts}, כמו בפעם הקודמת (חשבון של ${fmtMoney(amt)})` : freq > 1 ? `משוער · חשבון מלא ל-${freq} חודשים · עוד לא ירד` : estimated ? "משוער · עוד לא ירד" : "עוד לא ירד";
+    lines.push({ kind: "bill", key, label, remaining, paid, amt: expect, incl, note, pending: remaining > 0 });
   }
   // סיגריות: קופסה ליום, מחר ועד סוף החודש, פחות מה שיש עליי (המלאי יורד לבד בקופסה ליום מאז שעודכן)
   const cig = b.cig, today = todayISO();
   const stockNow = cig.stockAsOf ? Math.max(0, (cig.stock || 0) - dayDiff(cig.stockAsOf, today) * cig.perDay) : (cig.stock || 0);
-  const daysAhead = Math.max(0, dayDiff(today, P.end));                     // ממחר עד ה-9, כולל
-  const need = Math.max(0, Math.round(daysAhead * cig.perDay - stockNow));
+  const daysAhead = future ? dayDiff(P.start, P.end) + 1 : Math.max(0, dayDiff(today, P.end));   // ממחר עד ה-9, כולל
+  const stockThen = future ? Math.max(0, stockNow - (dayDiff(today, P.start) - 1) * cig.perDay) : stockNow;
+  const need = Math.max(0, Math.round(daysAhead * cig.perDay - stockThen));
   const cigLine = cig.on ? { kind: "cig", key: "cig", label: "סיגריות", stock: stockNow, daysAhead, need, price: cig.price,
     remaining: round2(need * cig.price), incl: true, pending: need > 0,
-    note: need > 0 ? `משוער · עוד ${need} קופסאות עד ${ddmm(P.end)}` : `יש מספיק עד ${ddmm(P.end)}` } : null;
+    note: need > 0 ? `משוער · ${future ? "" : "עוד "}${need} קופסאות עד ${ddmm(P.end)}` : `יש מספיק עד ${ddmm(P.end)}` } : null;
   // פריטים נוספים
   const items = b.items.filter(it => it.recurring || it.period === P.start).map(it => {
     const paid = it.cat ? paidIn(txs, it.cat) : Number((it.paid || {})[P.start] || 0);
@@ -2086,7 +2181,10 @@ function budgetCalc(P = budgetPeriod()) {
     return { kind: "item", key: it.id, item: it, label: it.name, amt: it.amount, paid, remaining, incl: it.include !== false, pending: remaining > 0,
       note: remaining <= 0 ? `שולם ${fmtMoney(paid)} ✓` : paid > 0 ? `שולמו ${fmtMoney(paid)} מתוך ${fmtMoney(it.amount)}` : "עוד לא שולם" };
   });
-  const all = [...lines, ...(cigLine ? [cigLine] : []), ...items];
+  // תשלומי המשך (מעסקאות שכבר נעשו או מחשבון צפוי). אפשר לבטל שורה בתיבת הסימון
+  for (const l of inst) if (l.key in b.incl) l.incl = b.incl[l.key];
+  inst.sort((x, y) => y.remaining - x.remaining || y.paid - x.paid);
+  const all = [...lines, ...inst, ...(cigLine ? [cigLine] : []), ...items];
   for (const l of all) {                                                   // סימון ידני "כבר ירד"
     l.base = l.remaining; l.mark = getMark(l.key, P.start); l.off = 0;
     if (!l.mark) continue;
@@ -2102,13 +2200,13 @@ function budgetCalc(P = budgetPeriod()) {
   const rentPend = rentLine ? rentLine.remaining : 0;
   const marked = round2(all.filter(l => l.incl).reduce((a, l) => a + (l.off || 0), 0));   // סומן ידנית כשולם, בלי עסקה
   const actual = round2(spentSoFar + marked + rentPend), est = round2(spentSoFar + marked + expected);
-  const cash = budgetCash(P);
+  const cash = future ? null : budgetCash(P);
   const actualLeft = cash ? round2(cash.base - marked - rentPend) : null, estLeft = cash ? round2(cash.base - marked - expected) : null;
   // חיסכון: נקודת האפס = משכורת נטו ממוצעת
   const S = fin().salary && fin().salary.amount ? Number(fin().salary.amount) : null;
   const saveActual = S != null ? round2(S - actual) : null, saveEst = S != null ? round2(S - est) : null;
   const goalLeft = S != null && b.goal != null ? round2(S - est - b.goal) : null;
-  return { P, b, txs, spentSoFar, lines, later, cigLine, items, expected, latestTx, rentPend, marked, actual, est, cash, actualLeft, estLeft,
+  return { P, b, future, txs, spentSoFar, lines, inst, later, cigLine, items, expected, latestTx, rentPend, marked, actual, est, cash, actualLeft, estLeft,
     S, saveActual, saveEst, goalLeft, warn: goalLeft != null && goalLeft < b.alertAt, over: goalLeft != null && goalLeft < 0,
     daysLeft: Math.max(0, dayDiff(todayISO(), P.end) + 1) };
 }
@@ -2211,6 +2309,48 @@ function cashBlock(r, minus, minusLabel, result) {
 }
 
 /* ========= מסך: משוער ========= */
+const EST_AHEAD = 5;      // כמה חודשים קדימה אפשר לראות
+const estPeriod = k => budgetPeriod(addMonths(budgetPeriod().start, k));
+/* מעבר בין החודש הנוכחי לחודשים הבאים, עם הסכום המשוער של כל אחד */
+function monthStrip(k) {
+  return `<div class="mstrip" role="group" aria-label="בחירת חודש">${Array.from({ length: EST_AHEAD + 1 }, (_, i) => {
+    const x = budgetCalc(estPeriod(i));
+    return `<button type="button" data-ahead="${i}" aria-pressed="${i === k}"><small>${esc(cycleLabel(x.P.charge).split(" ")[0])}</small><b>${Math.round(x.est).toLocaleString("he-IL")}</b></button>`;
+  }).join("")}</div>`;
+}
+function bindStrip() {
+  document.querySelectorAll("[data-ahead]").forEach(el => el.addEventListener("click", () => Number(el.dataset.ahead) ? renderForecast(Number(el.dataset.ahead)) : renderEstimate()));
+  const on = document.querySelector('.mstrip [aria-pressed="true"]'); if (on) on.scrollIntoView({ block: "nearest", inline: "center" });
+}
+/* חודש עתידי: אותו חישוב, בלי מה שתלוי בעסקאות של היום (יתרה, סימון ידני) */
+function renderForecast(k) {
+  const r = budgetCalc(estPeriod(k)), goal = r.b.goal;
+  const rows = ls => ls.map(l => `
+      <div class="row"><span class="bill-main"><b>${esc(l.label)}</b><small class="est">${esc(l.note && !/^עוד לא/.test(l.note) ? l.note.replace(" · עוד לא ירד", "") : "צפוי")}</small></span>
+        <span class="bill-amt"><b>${fmtMoney(l.remaining || l.paid)}</b></span></div>`).join("");
+  const keep = ls => ls.filter(l => l.incl && (l.remaining > 0 || l.paid > 0));
+  const sum = ls => round2(ls.reduce((a, l) => a + (l.remaining || l.paid), 0));
+  const inst = keep(r.inst), bills = keep(r.lines), rest = keep([...(r.cigLine ? [r.cigLine] : []), ...r.items]);
+  const sec = (title, ls) => ls.length ? `<div class="section-label">${title} · ${fmtMoney(sum(ls))}</div><div class="group">${rows(ls)}</div>` : "";
+  screen(`
+    ${topbar("משוער")}
+    ${monthStrip(k)}
+    <article class="panel budget-hero">
+      <small>${esc(cycleLabel(r.P.charge))} · ${ddmm(r.P.start)} – ${ddmm(r.P.end)} · חיוב ב-${ddmm(r.P.charge)}</small>
+      <div class="duo">
+        <div><small>חיוב משוער</small><b class="big-num">${fmtMoney(r.est)}</b></div>
+        <div><small>חיסכון משוער</small><b class="big-num${r.saveEst != null && r.saveEst < 0 ? " neg" : ""}">${money(r.saveEst)}</b></div>
+      </div>
+      ${r.goalLeft != null ? `<div class="calc"><div class="tot"><span>נשאר לבזבז כדי לחסוך ${fmtMoney(goal)}</span><b class="${r.goalLeft < 0 ? "neg" : ""}">${fmtMoney(r.goalLeft)}</b></div></div>` : ""}
+    </article>
+    ${sec("תשלומים מחודשים קודמים", inst)}
+    ${sec("תשלומים קבועים", bills)}
+    ${sec("סיגריות ופריטים", rest)}
+    ${r.later.length ? `<p class="footnote">לא צפויים בחודש הזה: ${r.later.map(x => esc(x.label)).join(", ")}.</p>` : ""}
+    <p class="footnote">כולל רק מה שידוע מראש. קניות חד פעמיות ואוכל בחוץ לא נכללים. חשבון שעוד לא הגיע מחושב לפי מספר התשלומים של החשבון הקודם. כדי להוציא שורה מהחישוב, מבטלים את הסימון שלה בחודש הנוכחי.</p>`);
+  document.getElementById("back").addEventListener("click", renderHome);
+  bindStrip();
+}
 function renderEstimate() {
   const r = budgetCalc(), b = r.b;
   const lineRow = l => `
@@ -2223,6 +2363,7 @@ function renderEstimate() {
     </div>`;
   screen(`
     ${topbar("משוער")}
+    ${monthStrip(0)}
     <article class="panel budget-hero">
       <small>${ddmm(r.P.start)} – ${ddmm(r.P.end)} · עוד ${r.daysLeft} ימים · חיוב ב-${ddmm(r.P.charge)}</small>
       <div class="duo">
@@ -2241,6 +2382,10 @@ function renderEstimate() {
     <div class="section-label">תשלומים קבועים</div>
     <div class="group">${r.lines.map(lineRow).join("") || `<div class="row"><span class="val">אין</span></div>`}</div>
     ${r.later.length ? `<p class="footnote">לא צפויים החודש: ${r.later.map(x => `${esc(x.label)} (צפוי מ-${ddmm(x.next)})`).join(", ")}.</p>` : ""}
+
+    ${r.inst.length ? `<div class="section-label">תשלומים</div>
+    <div class="group">${r.inst.map(lineRow).join("")}</div>
+    <p class="footnote">תשלום 2 ומעלה של ארנונה, מים או חשמל שייך לחשבון קודם, ולכן לא מסמן את החשבון של החודש כשולם.</p>` : ""}
 
     <div class="section-label">סיגריות</div>
     <div class="group">
@@ -2270,9 +2415,10 @@ function renderEstimate() {
     <div class="section-label">נשאר לבזבז (משוער)</div>
     ${cashBlock(r, round2(r.marked + r.expected), r.marked ? "סומן ידנית + עוד צפוי" : "עוד צפוי לרדת", r.estLeft)}`);
   document.getElementById("back").addEventListener("click", renderHome);
+  bindStrip();
   const save = async () => { await saveData(); renderEstimate(); };
   document.querySelectorAll("[data-inc]").forEach(cb => cb.addEventListener("change", async () => {
-    const [kind, key] = cb.dataset.inc.split("|");
+    const [kind, key] = cb.dataset.inc.split("|");   // מפתחות לא מכילים |
     if (kind === "item") { const it = b.items.find(x => x.id === key); if (it) it.include = cb.checked; }
     else b.incl[key] = cb.checked;
     await save();
@@ -2291,7 +2437,7 @@ function renderEstimate() {
 
 /* פירוט מה שעוד צפוי לרדת החודש ולא ירד בפועל */
 function pendingList(r) {
-  const all = [...r.lines, ...(r.cigLine ? [r.cigLine] : []), ...r.items].filter(l => l.incl);
+  const all = [...r.lines, ...r.inst, ...(r.cigLine ? [r.cigLine] : []), ...r.items].filter(l => l.incl);
   const rows = all.filter(l => l.remaining > 0).sort((a, b) => b.remaining - a.remaining);
   const marked = all.filter(l => l.mark && l.remaining <= 0);
   const row = l => `
@@ -2309,7 +2455,7 @@ function pendingList(r) {
     <button class="btn secondary" id="toEst" type="button">לעריכה במסך "משוער"</button>`;
 }
 function markSheet(r, key, rerender) {
-  const l = [...r.lines, ...(r.cigLine ? [r.cigLine] : []), ...r.items].find(x => x.key === key); if (!l) return;
+  const l = [...r.lines, ...r.inst, ...(r.cigLine ? [r.cigLine] : []), ...r.items].find(x => x.key === key); if (!l) return;
   openSheet(l.label, `
     <p class="lead" style="margin:0 0 12px">צפוי לרדת החודש: <b>${fmtMoney(l.base)}</b>${l.mark ? `<br><small>${esc(l.note)}</small>` : ""}</p>
     <div class="group">
